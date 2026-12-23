@@ -42,6 +42,9 @@ App web de comptes personnels, en français, hors ligne. Publiée sur https://ma
 - Catégories sur téléphone : montant total (opérations effectives, tous comptes) et nombre d'opérations ; toucher une
   catégorie ouvre `#m-catana` (`renderAnalyseCategorie`, état `CA`) : par mois (12 derniers) ou par année, sous-catégories,
   opérations. Il est sous la fenêtre de saisie et la fiche (z-index), qui s'ouvrent par-dessus.
+- Analyse sur téléphone (`MA.sens`) : Dépenses, Revenus, Net. Net = reçu − dépensé (`regrouperAnalyse` donne `rev`, `dep`, `total` signé) ;
+  une ligne montre les deux montants quand la catégorie a les deux (`ligneNet`). L'évolution du solde est un écran à part, vue
+  `evolution` (Plus › Évolution du solde, `renderEvolutionMobile`), téléphone seulement ; sur PC c'est « Graphiques ».
 - Tiers et catégories se renomment ou se fusionnent (`renommerTiersDb`, `fusionnerTiersDb`, `renommerCategorieDb`,
   `fusionnerCategoriesDb`) : `cat_path`, `hay` des opérations et échéances suivent. Une catégorie ne fusionne qu'avec une
   catégorie du même niveau (même parent) : ses sous-catégories s'ajoutent au même niveau, celles au nom identique

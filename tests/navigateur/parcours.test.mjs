@@ -213,7 +213,7 @@ test('nouvelle version publiée : bandeau, mise à jour sans perdre la saisie', 
 test('téléphone : rien ne dépasse en largeur', async () => {
   const { navigateur, page } = await ouvrir({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
   try {
-    for (const vue of ['registre', 'analyse', 'graphiques', 'tiers', 'categories', 'recurrences', 'corbeille', 'plus', 'reglages']) {
+    for (const vue of ['registre', 'analyse', 'evolution', 'graphiques', 'tiers', 'categories', 'recurrences', 'corbeille', 'plus', 'reglages']) {
       await page.evaluate(v => setView(v), vue);
       const deborde = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
       assert.ok(deborde <= 0, `${vue} : ${deborde}px de trop en largeur`);
@@ -840,7 +840,7 @@ test('téléphone : écran Plus — sauvegarde en attente, sauvegarder, outils',
     assert.match(await derniere.textContent(), /^Sauvegarde n° \d+\n\d{2}\/\d{2}\/\d{4} à \d{2}:\d{2}$/);
     for (const nom of ['Pointer avec un relevé PDF', 'Importer un fichier QIF', 'Tiers', 'Corbeille', 'Réglages', 'Annuler la dernière modification'])
       assert.equal(await page.isVisible(`#plus-groupes button:has-text("${nom}")`), true, nom);
-    assert.deepEqual(await page.locator('#plus-groupes .m-groupe-h').allTextContents(), ['Pointer et importer', 'Organiser', 'Revenir en arrière', 'Appli']);
+    assert.deepEqual(await page.locator('#plus-groupes .m-groupe-h').allTextContents(), ['Pointer et importer', 'Organiser', 'Suivre', 'Revenir en arrière', 'Appli']);
     // charger une sauvegarde : l'icône à côté de « Sauvegarder », en haut
     assert.equal(await page.locator('#plus-groupes button:has-text("Charger une sauvegarde")').count(), 0);
     const charger = await page.locator('#m-charger').boundingBox(), sauver = await page.locator('#m-sauver').boundingBox();
@@ -1295,10 +1295,9 @@ test('téléphone, « Ce mois-ci » / « Cette année » : retour à la période
     assert.equal(await bouton.count(), 0);
     await page.click('#m-analyse .ma-tete button[aria-label="Retour"]');
     // évolution, barres revenus / dépenses : pas de « Ce mois-ci » (on ne s'y déplace pas dans le temps)
-    await page.click('#m-analyse button[role="tab"]:has-text("Évolution")');
-    await page.evaluate(() => anaEvo('barres', true));
-    await page.locator('#m-analyse .ev-barres button').first().click();
-    assert.equal(await bouton.count(), 0);
+    await page.evaluate(() => { setView('evolution'); anaEvo('barres', true); });
+    await page.locator('#m-evolution .ev-barres button').first().click();
+    assert.equal(await page.locator('#m-evolution .m-maintenant').count(), 0);
     // Plus › Catégories › une catégorie : fenêtre décalée ou autre barre → « Ce mois-ci »
     await page.evaluate(() => setView('categories'));
     await page.locator('#m-categories .mg-cat', { hasText: 'Alimentation' }).locator('.mg-nom').click();
@@ -1328,33 +1327,33 @@ test('téléphone, évolution : axe Y en montants ronds (k€ dès 1 000 €), s
       for (let i = 1; i <= 10; i++) { const m = '2026-' + String(i).padStart(2, '0'); ins(m + '-02', 250000); ins(m + '-15', -120000); }
       invalidateCaches(); render();
     });
-    await page.click('#m-onglets button[data-o="analyse"]');
-    await page.click('#m-analyse button[role="tab"]:has-text("Évolution")');
+    await page.click('#m-onglets button[data-o="plus"]');
+    await page.click('#plus-groupes button:has-text("Évolution du solde")');
     // axe Y : 2 à 4 montants ronds écrits court
-    const etiq = await page.locator('#m-analyse .ev-y span').allTextContents();
+    const etiq = await page.locator('#m-evolution .ev-y span').allTextContents();
     assert.ok(etiq.length >= 2 && etiq.length <= 4 && etiq.every(t => /^−?\d+(,\d)?\s(k€|€)$/.test(t)), JSON.stringify(etiq));
     assert.ok(etiq.some(t => /k€$/.test(t)), 'en k€ : ' + JSON.stringify(etiq));
     // le texte de chaque étiquette est au milieu de son fond (mesuré sur les pixels)
-    for (const el of await page.locator('#m-analyse .ev-y span').all()) {
+    for (const el of await page.locator('#m-evolution .ev-y span').all()) {
       const img = lirePng(await el.screenshot()); let haut = img.h, bas = -1;
       for (let y = 0; y < img.h; y++) for (let x = 0; x < img.w; x++) if (img.fonce(x, y)) { haut = Math.min(haut, y); bas = Math.max(bas, y); }
       assert.ok(Math.abs((haut + bas) / 2 - (img.h - 1) / 2) / 3 <= 0.5, 'étiquette centrée : encre ' + haut + '–' + bas + ' sur ' + img.h);
     }
     // toucher la courbe : trait, point et bulle du mois touché ; elle reste ; toucher ailleurs la ferme
-    const z = await page.locator('#m-analyse .ev-zone').boundingBox(), bulle = page.locator('#m-analyse .ev-bulle');
+    const z = await page.locator('#m-evolution .ev-zone').boundingBox(), bulle = page.locator('#m-evolution .ev-bulle');
     await page.touchscreen.tap(z.x + z.width * 0.5, z.y + z.height * 0.5);
     await bulle.waitFor();
     assert.match(await bulle.textContent(), /^Fin \S+ 2026.*€.*sur le mois\+.*€ · −.*€$/);
-    assert.equal(await page.locator('#m-analyse .ev-point').evaluate(e => e.style.display), '');
+    assert.equal(await page.locator('#m-evolution .ev-point').evaluate(e => e.style.display), '');
     await page.touchscreen.tap(z.x + z.width - 2, z.y + z.height * 0.5);
     assert.match(await bulle.textContent(), /^Aujourd’hui/);
     // la bulle reste dans la courbe (pas coupée à droite)
     const b = await bulle.boundingBox();
     assert.ok(b.x >= z.x - 1 && b.x + b.width <= z.x + z.width + 1, 'bulle dans la courbe');
-    const leg = await page.locator('#m-analyse .ev-legende').boundingBox();   // toucher ailleurs (la légende, sans rien redessiner)
+    const leg = await page.locator('#m-evolution .ev-legende').boundingBox();   // toucher ailleurs (la légende, sans rien redessiner)
     await page.touchscreen.tap(leg.x + 10, leg.y + leg.height / 2);
     assert.equal(await bulle.isVisible(), false);
-    assert.equal(await page.locator('#m-analyse .ev-point').evaluate(e => e.style.display), 'none');
+    assert.equal(await page.locator('#m-evolution .ev-point').evaluate(e => e.style.display), 'none');
     assert.deepEqual(page.erreurs, []);
   } finally { await navigateur.close(); }
 });
@@ -1404,7 +1403,7 @@ test('téléphone, catégories : montant total ; toucher une catégorie → son 
   } finally { await navigateur.close(); }
 });
 
-test('téléphone, analyse : le mois en anneau, comparé au mois choisi ; une catégorie en détail ; évolution', async () => {
+test('téléphone, analyse : le mois en anneau, comparé au mois choisi ; une catégorie en détail', async () => {
   const { navigateur, page } = await ouvrirTelephone();
   try {
     await page.evaluate(() => {
@@ -1436,15 +1435,71 @@ test('téléphone, analyse : le mois en anneau, comparé au mois choisi ; une ca
     await page.click('#m-fiche button[aria-label="Retour"]');
     await a.locator('button[aria-label="Retour"]').click();
     await a.locator('button[aria-label="Retour"]').click();
-    // mois précédent, revenus, évolution
+    // mois précédent, revenus
     await a.locator('button[aria-label="Période précédente"]').click();
     assert.match(await a.locator('.ma-mois-centre b').textContent(), /Septembre 2026/);
     await a.locator('.m-ana-seg button:has-text("Revenus")').click();
     assert.match(await a.textContent(), /Aucune rentrée en septembre 2026/);
-    // évolution : la courbe du solde dans l'écran Analyse (plus l'ancien écran Graphiques)
-    await a.locator('.m-ana-seg button:has-text("Évolution")').click();
+    assert.deepEqual(await a.locator('.m-ana-seg button').allTextContents(), ['Dépenses', 'Revenus', 'Net']);
+    assert.deepEqual(page.erreurs, []);
+  } finally { await navigateur.close(); }
+});
+
+test('téléphone, analyse « Net » : reçu moins dépensé, les deux montants par catégorie, détail jusqu\'aux opérations', async () => {
+  const { navigateur, page } = await ouvrirTelephone();
+  try {
+    await page.evaluate(() => {
+      const ins = (d, m, dest, cat) => run("INSERT INTO operation(compte_id,date_operation,montant,cat_path,statut,supprime,previsionnel,tiers_id) VALUES(?,?,?,?,'pointe',0,0,?)",
+        [state.acc, d, m, cat, upsertTiers(dest)]);
+      ins('2026-10-02', 100000, 'Employeur', 'Revenus'); ins('2026-10-05', -12000, 'Supermarché', 'Alimentation');
+      ins('2026-10-08', -10000, 'Médecin', 'Santé : Médecin'); ins('2026-10-20', 2000, 'Sécu', 'Santé : Remboursement');
+      ins('2026-09-05', -30000, 'Supermarché', 'Alimentation');
+    });
+    await page.click('#m-onglets button[data-o="analyse"]');
+    const a = page.locator('#m-analyse');
+    await a.locator('.m-ana-seg button:has-text("Net")').click();
+    assert.match(await a.locator('.ma-net b').textContent(), /^\+800,00\s€$/);
+    assert.match(await a.locator('.ma-rd').textContent(), /^Reçu1\s020,00\s€Dépensé220,00\s€$/);
+    assert.match(await a.locator('.ma-ecart').textContent(), /^\+1\s100,00\s€$/);      // +800 € contre −300 € en septembre
+    const lignes = await a.locator('.ma-ligne').allTextContents();
+    assert.match(lignes[0], /^Revenusreçu · 1 opération\+1\s000,00\s€$/);
+    assert.match(lignes[2], /^Santénet −80,00\s€\+20,00\s€−100,00\s€$/);          // les deux
+    assert.match(lignes[1], /^Alimentationdépensé · 1 opération−120,00\s€$/);
+    // une catégorie : son net, deux barres par mois, sous-catégories puis opérations signées
+    await a.locator('.ma-ligne', { hasText: 'Santé' }).click();
+    assert.match(await a.locator('.ma-total b').textContent(), /^−80,00\s€$/);
+    assert.match(await a.locator('.ma-barres button[aria-current]').getAttribute('aria-label'), /^Octobre 2026 : reçu 20,00\s€, dépensé 100,00\s€$/);
+    const h = await a.locator('.ma-barres button[aria-current] .mb-deux span').evaluateAll(es => es.map(e => e.getBoundingClientRect().height));
+    assert.ok(h[1] > h[0] * 4 && h[0] > 2, 'barres à l\'échelle : ' + h);
+    await a.locator('.ma-ligne', { hasText: 'Remboursement' }).click();
+    assert.match(await a.locator('.ma-liste .ma-ligne').textContent(), /^Sécu.*\+20,00\s€$/);
+    await a.locator('button[aria-label="Retour"]').click();
+    await a.locator('button[aria-label="Retour"]').click();
+    // un mois négatif, puis un mois vide
+    await a.locator('button[aria-label="Période précédente"]').click();
+    assert.match(await a.locator('.ma-net').textContent(), /^−300,00\s€dépensé de plus que reçu$/);
+    await a.locator('button[aria-label="Période précédente"]').click();
+    assert.match(await a.textContent(), /Aucune opération en août 2026/);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    assert.deepEqual(page.erreurs, []);
+  } finally { await navigateur.close(); }
+});
+
+test('téléphone, Plus › Évolution du solde : courbe, barres, patrimoine, plein écran', async () => {
+  const { navigateur, page } = await ouvrirTelephone();
+  try {
+    await page.evaluate(() => {
+      const ins = (d, m, dest, cat) => run("INSERT INTO operation(compte_id,date_operation,montant,cat_path,statut,supprime,previsionnel,tiers_id) VALUES(?,?,?,?,'pointe',0,0,?)",
+        [state.acc, d, m, cat, upsertTiers(dest)]);
+      ins('2026-10-05', -60000, 'Loyer', 'Logement'); ins('2026-10-12', -40000, 'Supermarché', 'Alimentation');
+      ins('2026-10-28', 200000, 'Salaire', 'Revenus'); ins('2026-09-05', -80000, 'Loyer', 'Logement'); ins('2026-05-05', -50000, 'Loyer', 'Logement');
+    });
+    await page.click('#m-onglets button[data-o="plus"]');
+    await page.click('#plus-groupes button:has-text("Évolution du solde")');
+    const a = page.locator('#m-evolution');
+    assert.equal(await page.isVisible('#m-compte-btn'), true, 'le compte se choisit ici aussi');
     assert.equal(await page.isVisible('#v-graphiques'), false);
-    assert.match(await page.textContent('#m-onglets button.on'), /Analyse/);
+    assert.match(await page.textContent('#m-onglets button.on'), /Plus/);
     assert.match(await a.locator('.ev-solde b').textContent(), /−2\s300,00\s€|-2\s300,00\s€/);
     assert.match(await a.locator('.ev-solde span').textContent(), /2\s300,00\s€ en 12 mois/);
     assert.match(await a.locator('.ev-legende .prevu').textContent(), /Prévu : −?-?300,00\s€/); // salaire du 28 octobre
@@ -1468,8 +1523,10 @@ test('téléphone, analyse : le mois en anneau, comparé au mois choisi ; une ca
     await a.locator('button:has-text("Plein écran")').click();
     assert.equal(await page.evaluate(() => document.body.classList.contains('gr-plein')), true);
     await page.keyboard.press('Escape');
-    await page.waitForFunction(() => state.view === 'analyse' && !document.body.classList.contains('gr-plein'));
+    await page.waitForFunction(() => state.view === 'evolution' && !document.body.classList.contains('gr-plein'));
     assert.equal(await a.locator('.ev-portee button[aria-selected="true"]').textContent(), 'Patrimoine');
+    await page.goBack();   // pas l'écran Graphiques hors plein écran, qui n'existe pas sur téléphone
+    assert.equal(await page.evaluate(() => state.view), 'evolution');
     assert.deepEqual(page.erreurs, []);
   } finally { await navigateur.close(); }
 });
