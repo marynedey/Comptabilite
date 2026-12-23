@@ -48,7 +48,7 @@ test('aucune base de données ni sauvegarde dans le dépôt', () => {
 
 /* ---------- appli Android (mobile/) ---------- */
 const plugin = () => lire('mobile/android/app/src/main/java/io/github/marynedey/comptes/MesComptesPlugin.java');
-const motifJava = nom => new RegExp('^(?:' + plugin().match(new RegExp(nom + ' = Pattern\\.compile\\("([^"]+)"\\)'))[1].replaceAll('\\\\', '\\') + ')$');
+const motifJava = nom => new RegExp('^(?:' + plugin().match(new RegExp(nom + ' = Pattern\\.compile\\("([^"]+)"\\)'))[1].replaceAll('\\\\', '\\') + ')$', 'u');
 
 test('appli Android : sa version vient de js/app.js et tient dans le versionCode d\'Android', () => {
   const [x, y, z] = lire('js/app.js').match(/VERSION = '(\d+)\.(\d+)\.(\d+)'/).slice(1).map(Number);
@@ -56,13 +56,19 @@ test('appli Android : sa version vient de js/app.js et tient dans le versionCode
   assert.match(lire('mobile/android/app/build.gradle'), /file\('\.\.\/\.\.\/\.\.\/js\/app\.js'\)/);
 });
 
-test('appli Android : le module natif accepte le nom de sauvegarde de l\'app, et rien d\'autre', () => {
-  const nom = motifJava('NOM_SAUVEGARDE');
+test('appli Android : le module natif accepte les noms de fichiers de l\'app, et rien d\'autre', () => {
+  const nom = motifJava('NOM_SAUVEGARDE'), ecartee = motifJava('NOM_ECARTEE'), enCours = motifJava('NOM_EN_COURS');
   assert.match('comptes_2026-10-25_18h05m09.sqlite', nom); // nom fabriqué par sauvegarder()
   assert.match('comptes_2026-10-25_18h05m09s.sqlite', nom); // anciennes versions
-  assert.match(lire('js/app.js'), /return 'comptes_'\+stamp\+'\.sqlite';/); // nomSauvegarde()
-  for (const autre of ['comptes_2026-10-25_18h05m09.sqlite.apk', '../comptes_2026-10-25_18h05m09s.sqlite', 'notes.txt'])
-    assert.doesNotMatch(autre, nom);
+  assert.match('comptes_2026-10-25_18h05m09_n13_Mémé Zoé.sqlite', nom); // comptes partagés
+  assert.match('ecartee_2026-10-25_18h05m09s_Papa.sqlite', ecartee);
+  assert.match('en-cours_2026-10-25_18h05_Papa.txt', enCours);
+  for (const autre of ['comptes_2026-10-25_18h05m09.sqlite.apk', '../comptes_2026-10-25_18h05m09s.sqlite', 'notes.txt',
+    'comptes_2026-10-25_18h05m09_n13_../x.sqlite', 'ecartee_2026-10-25_18h05m09s_a/b.sqlite', 'en-cours_2026-10-25_18h05_.txt'])
+    for (const motif of [nom, ecartee, enCours]) assert.doesNotMatch(autre, motif);
+  // seul un fichier « en-cours » peut être retiré, et seule une sauvegarde peut être lue
+  assert.match(plugin(), /public void retirerEnCours\([\s\S]{0,160}NOM_EN_COURS\.matcher\(nom\)/);
+  assert.match(plugin(), /public void lire\([\s\S]{0,160}NOM_SAUVEGARDE\.matcher\(nom\)/);
 });
 
 test('appli Android : les mises à jour ne viennent que du site de l\'app', () => {

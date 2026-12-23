@@ -493,7 +493,7 @@ test('soldes du jour : seulement les opérations affichées, mêmes valeurs que 
 test('guide : mêmes rubriques sur PC et téléphone, mots adaptés à chacun', () => {
   const tel = js(app.sectionsGuide(true)), pc = js(app.sectionsGuide(false));
   assert.deepEqual(tel.map(s => s[0]).filter(t => t !== 'Fiche d’une opération'), pc.map(s => s[0]).filter(t => t !== 'Modifier une opération'));
-  assert.equal(tel.length, 8);
+  assert.equal(tel.length, 9);
   const texte = s => s.map(r => r[2].join(' ')).join(' ');
   assert.match(texte(tel), /Appui long/); assert.doesNotMatch(texte(tel), /touche A\b/);
   assert.match(texte(pc), /touche A\b/); assert.doesNotMatch(texte(pc), /Appui long|Touche une/);
@@ -555,4 +555,93 @@ test('axe Y de l\'évolution : 3 ou 4 montants ronds, écrits court (k€ dès 1
   assert.equal(app.montantCourt(250000), '2,5 k€');
   assert.equal(app.montantCourt(1500000), '15 k€');
   assert.equal(app.montantCourt(-100000), '−1 k€');
+});
+
+/* ---------- comptes partagés ---------- */
+test('comptes partagés : noms de fichiers et dernière version du dossier', () => {
+  const d = new Date(2026, 11, 23, 14, 5, 9), nom = app.nomSauvegarde(d, 13, 'Papa');
+  assert.equal(nom, 'comptes_2026-12-23_14h05m09_n13_Papa.sqlite');
+  assert.deepEqual(js(app.lireNomSauvegarde(nom)), { nom, le: '2026-12-23 14:05:09', n: 13, par: 'Papa' });
+  assert.equal(app.lireNomSauvegarde('ecartee_2026-12-23_14h05m09_Papa.sqlite'), null);
+  assert.equal(app.lireNomEnCours('en-cours_2026-12-23_14h05_Mémé Zoé.txt').par, 'Mémé Zoé');
+  assert.equal(app.nomAppareil('  -PC / du_salon : grand format  '), 'PC du salon grand fo');
+  assert.equal(app.nomAppareil('../'), '');
+  const der = noms => js(app.derniereSauvegarde(noms))?.nom;
+  // le n° compte, pas l'horloge (téléphone à l'heure fausse)
+  assert.equal(der(['comptes_2026-12-23_18h00m00_n12_Papa.sqlite', 'comptes_2026-12-23_09h00m00_n13_Maman.sqlite', 'notes.txt']), 'comptes_2026-12-23_09h00m00_n13_Maman.sqlite');
+  // sauvegarde sans n° faite après : elle compte
+  assert.equal(der(['comptes_2026-12-23_09h00m00_n13_Maman.sqlite', 'comptes_2026-12-24_09h00m00.sqlite']), 'comptes_2026-12-24_09h00m00.sqlite');
+  assert.equal(der([]), undefined);
+});
+
+test('comptes partagés : ai-je la dernière version ?', () => {
+  const n12 = 'comptes_2026-12-23_09h00m00_n12_Papa.sqlite', n13 = 'comptes_2026-12-23_10h00m00_n13_Maman.sqlite', n13b = 'comptes_2026-12-23_10h00m01_n13_Papa.sqlite';
+  const etat = (noms, moi) => app.comparerVersions(noms, moi).etat;
+  assert.equal(etat([n12], { nom: n12 }), 'ajour');
+  assert.equal(etat([n12, n13], { nom: n12, lignee: [] }), 'ancienne');
+  assert.equal(etat([n12, n13], { nom: n13, lignee: [n12] }), 'ajour');
+  assert.equal(etat([n12], { nom: n13, lignee: [n12] }), 'ajour', 'ma dernière sauvegarde a été retirée du dossier');
+  assert.equal(etat([], { nom: n13 }), 'vide', 'dossier vide alors que j’y ai sauvegardé : pas fiable');
+  assert.equal(etat([], {}), 'ajour');
+  assert.equal(etat([n13, n13b], { nom: n13, lignee: [n12] }), 'ancienne', 'deux sauvegardes au même moment : une seule gagne');
+  assert.equal(etat([n13, n13b], { nom: n13b, lignee: [n12] }), 'ajour');
+  // base d'avant la 2.25 : reconnue à l'heure, à 2 secondes près
+  assert.equal(etat(['comptes_2026-12-22_08h00m01.sqlite'], { le: '2026-12-22 08:00:00' }), 'ajour');
+  assert.equal(etat(['comptes_2026-12-22_08h05m00.sqlite'], { le: '2026-12-22 08:00:00' }), 'ancienne');
+});
+
+test('comptes partagés : modifications à ressaisir trouvées en comparant les trois versions', () => {
+  const garde = app.__app.db, Base = garde.constructor;
+  const op = (id, cree, date, m, tiers, plus = {}) => {
+    app.run('INSERT INTO operation(id,compte_id,date_operation,montant,tiers_id,cat_path,statut,date_creation,commentaire,recurrence_id) VALUES(?,?,?,?,?,?,?,?,?,?)',
+      [id, plus.compte || 1, date, m, tiers, 'Courses', plus.statut || 'non_pointe', cree, plus.comm || null, plus.rec || null]);
+    app.run('INSERT INTO ventilation(operation_id,categorie_id,montant) VALUES(?,1,?)', [id, m]);
+  };
+  const sur = (depart, f) => { app.__app.db = new Base(depart); f(); const x = app.__app.db.export(); return x; };
+  try {
+    app.__app.initDb({ Database: Base });
+    app.run("INSERT INTO compte(id,nom,type,solde_initial) VALUES(1,'Commun','courant',0),(2,'Livret','epargne',0)");
+    app.run("INSERT INTO categorie(id,libelle) VALUES(1,'Courses'),(2,'Logement')");
+    app.run("INSERT INTO tiers(id,nom,date_creation) VALUES(1,'Carrefour','c'),(2,'Loyer','c')");
+    op(1, 'c1', '2026-12-01', -62000, 2); op(2, 'c2', '2026-12-02', -1000, 1); op(3, 'c3', '2026-12-03', -2000, 1);
+    op(4, 'c4', '2026-12-04', -3000, 1); op(5, 'c5', '2026-12-05', -4000, 1);
+    const B = app.__app.db.export();
+    const A = sur(B, () => { // Papa
+      app.run("UPDATE operation SET montant=-64000,date_modification='x' WHERE id=1"); app.run('UPDATE ventilation SET montant=-64000 WHERE operation_id=1');
+      app.run('UPDATE operation SET supprime=1 WHERE id=2');
+      app.run("UPDATE operation SET statut='pointe' WHERE id=3");
+      app.run("UPDATE operation SET commentaire='pain' WHERE id=4");
+      app.run("UPDATE operation SET commentaire='pareil' WHERE id=5");
+      op(6, 'papa6', '2026-12-23', -4520, 1); op(7, 'papa7', '2026-12-20', -999, 1);
+      op(8, 'papa8', '2026-12-24', -5000, 2, { rec: 1 }); // échéance créée toute seule
+      app.run("INSERT INTO compte(id,nom,type,solde_initial) VALUES(3,'Vacances','epargne',0)");
+    });
+    const T = sur(B, () => { // Maman
+      op(6, 'maman6', '2026-12-21', -4520, 1); op(9, 'maman9', '2026-12-10', -999, 1);
+      app.run("UPDATE operation SET commentaire='brioche' WHERE id=4"); app.run("UPDATE operation SET commentaire='pareil' WHERE id=5");
+    });
+    const photo = x => app.photoBase(new Base(x));
+    const l = js(app.listeReprise(photo(A), photo(B), photo(T)));
+    const de = k => l.filter(i => i.k === k);
+    assert.deepEqual(de('ajout').map(i => [i.op.dest, i.op.montant, i.op.cat, i.doublon && i.doublon.date]),
+      [['Carrefour', -999, 'Courses', null], ['Carrefour', -4520, 'Courses', '2026-12-21']], 'même montant à 2 jours : doublon signalé ; à 10 jours : non');
+    assert.deepEqual(de('modif').map(i => [i.id, i.champs, i.touche]), [[1, ['montant'], null], [4, ['comm'], 'modifiee']], 'déjà identique chez l’autre (5) : rien à reprendre');
+    assert.deepEqual([de('modif')[0].avant.montant, de('modif')[0].apres.montant], [-62000, -64000]);
+    assert.deepEqual(de('suppr').map(i => i.id), [2]);
+    assert.deepEqual(de('statuts')[0].ops.map(o => [o.id, o.de, o.a]), [[3, 'non_pointe', 'pointe']]);
+    assert.deepEqual(de('autre').map(i => [i.titre, i.texte]), [['Compte ajouté', 'Vacances']]);
+    assert.equal(l.length, 7);
+    // deux opérations différentes créées à la même seconde, avec le même n°, sur les deux appareils
+    const A2 = sur(B, () => { app.run("INSERT INTO tiers(id,nom,date_creation) VALUES(3,'Pharmacie','c')"); op(6, 'meme', '2026-12-22', -1200, 3); });
+    const T2 = sur(B, () => { app.run("INSERT INTO tiers(id,nom,date_creation) VALUES(3,'Boucher','c')"); op(6, 'meme', '2026-12-21', -3000, 3); });
+    assert.deepEqual(js(app.listeReprise(photo(A2), photo(B), photo(T2))).map(i => [i.k, i.op.dest, i.op.montant]), [['ajout', 'Pharmacie', -1200]]);
+    assert.deepEqual(js(app.listeReprise(photo(A), photo(B), photo(A))), [], 'tout est déjà dans la version chargée');
+  } finally { app.__app.db = garde; }
+});
+
+test('comptes partagés : dates en clair', () => {
+  const auj = new Date(2026, 11, 23, 20, 0);
+  assert.equal(app.quandFr('2026-12-23 14:05:00', auj), 'aujourd’hui à 14h05');
+  assert.equal(app.quandFr('2026-12-22 09:30:00', auj), 'hier à 9h30');
+  assert.equal(app.quandFr('2025-12-22 09:30:00', auj), 'le 22/12/2025 à 9h30');
 });

@@ -17,7 +17,8 @@ App web de comptes personnels, en français, hors ligne. Publiée sur https://ma
   `MesComptes` (Téléchargements), mise à jour proposée d'après `android/version.json` publié avec le site.
   Module natif limité (nom de sauvegarde et adresse de mise à jour vérifiés, plus `verrouDisponible` / `deverrouiller` :
   fenêtre d'Android empreinte, visage ou code, androidx.biometric ; `fondBarres` : fond clair / sombre derrière les
-  barres d'Android selon le thème de l'app, `majBarresAppli`) : ne pas l'élargir sans en parler.
+  barres d'Android selon le thème de l'app, `majBarresAppli` ; comptes partagés : `lister`, `lire` une sauvegarde,
+  `retirerEnCours`, dans le dossier choisi seulement et pour les seuls noms de l'app) : ne pas l'élargir sans en parler.
   Verrouillage (`REGLAGES.verrou`, `verrouDelai` en min) : écran `#verrou` à l'ouverture et au retour après le délai
   (`doitVerrouiller`) ; le va-et-vient pendant la fenêtre d'Android ne compte pas (`verrouEnCours`). Rien sur PC.
   APK construit par le job « Appli Android » ; signé avec les secrets `ANDROID_CLE`, `ANDROID_CLE_MOT_DE_PASSE`.
@@ -29,6 +30,15 @@ App web de comptes personnels, en français, hors ligne. Publiée sur https://ma
   Dossier de sauvegarde : `idbPutKey('dossierSauvegarde', handle)` sur PC, SharedPreferences côté natif dans l'appli.
   Chrome 153 de la session cloud plante en relisant un FileSystemHandle depuis IndexedDB (bogue du navigateur) :
   le parcours « réglages (PC) » passe sur GitHub (Chromium de Playwright).
+- Comptes partagés (`PARTAGE`, `PT`, option des Réglages, désactivée par défaut) : plusieurs appareils sur un même dossier
+  (NAS). Version = nom du fichier (`comptes_…_n13_Papa.sqlite`) ; la base garde `sv_nom` (d'où elle vient) et `sv_lignee`
+  (ses vraies versions d'origine ; ne jamais y mettre une sauvegarde simultanée de l'autre, sinon ses modifications se
+  perdent sans bruit). La version du dossier gagne toujours ; rien d'automatique (ni sauvegarde, ni fusion).
+  Toute fonction qui commence une modification est dans la liste passée à `garder` (`fn.brut` = sans vérification) :
+  **y ajouter les nouvelles**. NAS injoignable : modifier reste permis, sauvegarder non (copie de secours possible).
+  `en-cours_…_Papa.txt` = avertissement, pas un verrou. Conflit : ma version part dans `ecartee_…`, puis `listeReprise(A,B,T)`
+  (la mienne, la commune, celle de l'autre) donne la liste « À ressaisir » (`REPRISE`, `#ov-reprise`), validée une à une.
+  `mc.partage` et `mc.reprise` : `localStorage` de l'appareil, jamais dans la base.
 - Une seule fenêtre à la fois sur PC (`prendreLaFenetre`, verrou `navigator.locks`) : chaque fenêtre réécrit toute
   la base, deux fenêtres s'écraseraient. La 2e affiche « déjà ouvert » sans ouvrir la base.
 - Interface téléphone (`body.mobile`, `estTelephone()` : appli Android, ou écran tactile sans souris) : en-tête
