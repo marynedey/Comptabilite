@@ -862,7 +862,7 @@ test('téléphone : écran Plus — sauvegarde en attente, sauvegarder, outils',
     assert.equal(await page.getAttribute('#m-onglets button[data-o="plus"]', 'aria-current'), 'page');
     const rubriques = page.locator('#guide-liste details');
     assert.deepEqual(await rubriques.locator('summary b').allTextContents(),
-      ['Opérations', 'Fiche d’une opération', 'Analyse', 'Échéances', 'Catégories et tiers', 'Sauvegarder', 'Relevé de banque', 'Réglages et mises à jour']);
+      ['Opérations', 'Fiche d’une opération', 'Analyse', 'Échéances', 'Catégories et tiers', 'Sauvegarder', 'Comptes partagés', 'Relevé de banque', 'Réglages et mises à jour']);
     assert.equal(await page.isVisible('#guide-liste li'), false, 'tout replié');
     await rubriques.locator('summary', { hasText: 'Opérations' }).first().click();
     assert.match(await rubriques.first().textContent(), /Le bouton \+ en bas à droite/);
@@ -1952,3 +1952,235 @@ function pdfMinimal(lignes) {
   pdf += `trailer\n<< /Size ${objets.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
   return Buffer.from(pdf, 'latin1');
 }
+
+/* ---------- comptes partagés ---------- */
+// Un NAS simulé (nom → base64) commun à deux téléphones Android ; nas.ok = false : injoignable.
+const ouvrirAppliNas = async nas => {
+  const r = await ouvrir({
+    viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true,
+    preparer: async contexte => {
+      await contexte.exposeFunction('__nas', (methode, o) => {
+        if (!nas.ok) return { erreur: 'délai dépassé' };
+        if (methode === 'lister') return { noms: [...nas.fichiers.keys()] };
+        if (methode === 'lire') return nas.fichiers.has(o.nom) ? { donnees: nas.fichiers.get(o.nom) } : { erreur: 'fichier introuvable' };
+        if (methode === 'retirerEnCours') { assert.match(o.nom, /^en-cours_/); nas.fichiers.delete(o.nom); return {}; }
+        nas.fichiers.set(o.nom, o.donnees); if (nas.apresEcriture) nas.apresEcriture(o.nom); return { dossier: 'Comptes communs' };
+      });
+      await contexte.addInitScript(fauxCapacitor);
+      await contexte.addInitScript(() => {
+        window.__natif.dossier = { nom: 'Comptes communs' };
+        const avant = window.Capacitor.nativePromise;
+        window.Capacitor.nativePromise = async (plugin, methode, o) => {
+          if (!['lister', 'lire', 'retirerEnCours'].includes(methode) && !(methode === 'enregistrer' && o.dossier)) return avant(plugin, methode, o);
+          const r = await window.__nas(methode, o || {}); if (r.erreur) throw new Error(r.erreur); return r;
+        };
+      });
+      await contexte.route(SITE_APPLI + 'version.json', x => x.fulfill({ headers: { 'access-control-allow-origin': '*' }, json: { version: VERSION, apk: '' } }));
+    },
+  });
+  await r.page.click('#dlgFoot button:has-text("Plus tard")'); // bienvenue
+  return r;
+};
+const dlg = (page, titre) => page.locator('#dlgBack.show #dlgTitle:has-text("' + titre + '")').waitFor();
+const bouton = (page, t) => page.click('#dlgFoot button:has-text("' + t + '")');
+const activerPartage = async (page, nom) => { await reglages(page, 'rg-partage'); await page.fill('#rg-partage-nom', nom); await page.click('#rg-partage-on'); };
+// la case cochée garde le curseur un instant : une touche tapée aussitôt serait ignorée
+const versRegistre = page => page.evaluate(() => { document.activeElement.blur(); setView('registre'); });
+const sauver = page => page.click('#m-sauver');
+const saves = nas => [...nas.fichiers.keys()].filter(n => n.startsWith('comptes_')).sort((a, b) => +a.match(/_n(\d+)_/)[1] - +b.match(/_n(\d+)_/)[1]);
+const enCours = nas => [...nas.fichiers.keys()].filter(n => n.startsWith('en-cours_')).map(n => n.match(/_([^_]+)\.txt$/)[1]);
+const jusqua = async (f, quoi) => { for (let i = 0; i < 80; i++) { if (f()) return; await new Promise(r => setTimeout(r, 100)); } assert.fail(quoi); };
+const operations = page => page.evaluate(() => qy('SELECT t.nom,o.montant m,o.statut s FROM operation o JOIN tiers t ON t.id=o.tiers_id WHERE o.supprime=0 ORDER BY o.date_operation,t.nom').map(o => [o.nom, o.m, o.s]));
+const plusTardVerif = page => page.evaluate(() => { PT.t = 0; }); // la dernière vérification a plus d'une minute
+
+test('comptes partagés (appli) : vérification, « en cours », conflit, à ressaisir une à une', async () => {
+  const nas = { ok: true, fichiers: new Map() };
+  const papa = await ouvrirAppliNas(nas), maman = await ouvrirAppliNas(nas), P = papa.page, M = maman.page;
+  try {
+    // Papa active et fait la 1re sauvegarde ; Maman active et la charge.
+    await activerPartage(P, 'Papa'); await P.locator('#rg-partage-suite').waitFor();
+    await versRegistre(P);
+    await ajouterOperation(P, { dest: 'Loyer', montant: '620', date: '01/12/26', cat: 'Logement' });
+    await jusqua(() => enCours(nas)[0] === 'Papa', 'fichier « en cours » de Papa');
+    await sauver(P); await aJour(P);
+    assert.match(saves(nas)[0], /_n1_Papa\.sqlite$/);
+    await jusqua(() => !enCours(nas).length, 'fichier « en cours » retiré après la sauvegarde');
+    await activerPartage(M, 'Maman'); await dlg(M, 'Quelle version garder'); await bouton(M, 'Charger celle du dossier');
+    await M.locator('#rg-partage-suite').waitFor(); await versRegistre(M);
+    assert.deepEqual(await operations(M), [['Loyer', -62000, 'non_pointe']]);
+
+    // Maman ajoute sans sauvegarder ; Papa est prévenu avant de modifier.
+    await ajouterOperation(M, { dest: 'Carrefour', montant: '45,20', date: '21/12/26', cat: 'Alimentation' });
+    await jusqua(() => enCours(nas)[0] === 'Maman', 'fichier « en cours » de Maman');
+    await plusTardVerif(P); await P.click('#m-ajouter'); await dlg(P, 'Maman a des modifications en cours');
+    await bouton(P, 'Modifier quand même'); await fenetreOperationPrete(P); await P.evaluate(() => closeModal());
+    await P.waitForFunction(() => document.activeElement === document.body);
+    // Papa modifie quand même : une opération en double, une nouvelle, un loyer corrigé
+    await ajouterOperation(P, { dest: 'Carrefour', montant: '45,20', date: '23/12/26', cat: 'Alimentation' });
+    await ajouterOperation(P, { dest: 'Pharmacie', montant: '12', date: '22/12/26', cat: 'Santé' });
+    await P.evaluate(() => openModal(scal('SELECT id FROM operation WHERE montant=-62000'))); await P.fill('#i-montant', '640');
+    await P.click('#overlay button.primary:has-text("Enregistrer")');
+    await sauver(M); await aJour(M);
+    assert.match(saves(nas)[1], /_n2_Maman\.sqlite$/);
+
+    // Papa ne peut pas sauvegarder par-dessus.
+    await sauver(P); await dlg(P, 'Deux versions différentes'); await bouton(P, 'Plus tard');
+    assert.equal(saves(nas).length, 2);
+    await P.locator('#partage:has-text("Maman a sauvegardé aujourd’hui")').waitFor();
+    await P.click('#partage button:has-text("Charger")'); await dlg(P, 'Deux versions'); await bouton(P, 'Charger la version de Maman');
+    await P.locator('#ov-reprise .rp-carte').waitFor();
+    assert.ok([...nas.fichiers.keys()].some(n => /^ecartee_.*_Papa\.sqlite$/.test(n)), 'version de Papa mise de côté');
+    assert.deepEqual(await operations(P), [['Loyer', -62000, 'non_pointe'], ['Carrefour', -4520, 'non_pointe']]);
+    const carte = () => P.textContent('.rp-carte');
+
+    // 1. Pharmacie : formulaire rempli, rien d'enregistré si on ferme ; puis Enregistrer
+    assert.match(await carte(), /Modification 1 sur 3.*Pharmacie/s);
+    await P.click('.rp-carte button:has-text("Reprendre")'); await fenetreOperationPrete(P);
+    assert.deepEqual([await P.inputValue('#i-dest'), await P.inputValue('#i-montant'), await P.inputValue('#i-date'), await P.inputValue('#i-cat0')], ['Pharmacie', '12,00', '22/12/26', 'Santé']);
+    await P.evaluate(() => closeModal()); await P.locator('.rp-carte:has-text("1 sur 3")').waitFor();
+    await P.click('.rp-carte button:has-text("Reprendre")'); await fenetreOperationPrete(P);
+    await P.click('#overlay button.primary:has-text("Enregistrer")');
+    // 2. Carrefour : déjà saisie par Maman → Ignorer, Remettre, Ignorer
+    await P.locator('.rp-carte:has-text("2 sur 3")').waitFor();
+    assert.match(await carte(), /Déjà saisie par Maman \?/);
+    await P.click('.rp-carte button:has-text("Ignorer")'); await P.click('.rp-ligne button:has-text("Remettre")');
+    await P.click('.rp-carte button:has-text("Ignorer")');
+    // on sort : la liste reste, même après fermeture de l'app
+    await P.click('#rp-fermer'); await P.locator('#partage:has-text("1 modification à ressaisir")').waitFor();
+    await P.evaluate(() => flushIDB()); await P.reload(); await demarree(P);
+    await P.click('#partage button:has-text("Reprendre")');
+    // 3. Loyer
+    await P.locator('.rp-carte:has-text("3 sur 3")').waitFor(); assert.match(await carte(), /Montant : -620,00.*→ -640,00/s);
+    await P.click('.rp-carte button:has-text("Reprendre")'); await P.locator('#overlay.show').waitFor();
+    assert.equal(await P.inputValue('#i-montant'), '640,00');
+    await P.click('#overlay button.primary:has-text("Enregistrer")');
+    await P.click('#rp-fermer:has-text("Terminé")'); assert.doesNotMatch(await P.textContent('#partage'), /ressaisir/);
+    await P.locator('#partage:has-text("Tu as 2 modifications non sauvegardées")').waitFor(); // l'app a été rouverte entre-temps
+    assert.deepEqual(await operations(P), [['Loyer', -64000, 'non_pointe'], ['Carrefour', -4520, 'non_pointe'], ['Pharmacie', -1200, 'non_pointe']]);
+    await sauver(P); await aJour(P);
+    assert.match(saves(nas)[2], /_n3_Papa\.sqlite$/);
+
+    // Maman, sans modification : on lui fait charger la version de Papa avant de modifier.
+    await plusTardVerif(M); await M.click('#m-ajouter'); await dlg(M, 'Version plus récente'); await bouton(M, 'Annuler');
+    assert.equal(await M.isVisible('#overlay.show'), false);
+    await M.click('#m-ajouter'); await dlg(M, 'Version plus récente'); await bouton(M, 'Charger la version de Papa');
+    await M.locator('#partage').waitFor({ state: 'hidden' }); assert.equal((await operations(M)).length, 3);
+    assert.deepEqual(P.erreurs, []); assert.deepEqual(M.erreurs, []);
+  } finally { await papa.navigateur.close(); await maman.navigateur.close(); }
+});
+
+test('comptes partagés (appli) : NAS injoignable, sauvegardes au même moment, repartir d’une ancienne version', async () => {
+  const nas = { ok: true, fichiers: new Map() };
+  const papa = await ouvrirAppliNas(nas), maman = await ouvrirAppliNas(nas), P = papa.page, M = maman.page;
+  try {
+    await activerPartage(P, 'Papa'); await P.locator('#rg-partage-suite').waitFor(); await versRegistre(P);
+    await ajouterOperation(P, { dest: 'Loyer', montant: '620', date: '01/12/26', cat: 'Logement' }); await sauver(P); await aJour(P);
+    await activerPartage(M, 'Maman'); await dlg(M, 'Quelle version garder'); await bouton(M, 'Charger celle du dossier');
+    await M.locator('#rg-partage-suite').waitFor(); await versRegistre(M);
+
+    // Vérification lente : deux appuis sur + n'ouvrent qu'une fenêtre, une fois la réponse arrivée.
+    await plusTardVerif(P);
+    await P.evaluate(async () => { const l = window.__nas; window.__nas = async (...a) => { await new Promise(r => setTimeout(r, 400)); return l(...a); };
+      window.__n = 0; const v = avantModif; avantModif = () => { window.__n++; return v(); }; openModal(null); openModal(null); await new Promise(r => setTimeout(r, 800)); window.__nas = l; });
+    assert.equal(await P.evaluate(() => window.__n), 1); await fenetreOperationPrete(P); await P.evaluate(() => closeModal());
+
+    // Hors de la maison : on peut saisir, pas sauvegarder ; la copie de secours ne compte pas comme une sauvegarde.
+    nas.ok = false; await plusTardVerif(P);
+    await P.click('#m-ajouter'); await fenetreOperationPrete(P); await P.evaluate(() => closeModal());
+    await P.locator('#partage:has-text("Active ton VPN")').waitFor();
+    await ajouterOperation(P, { dest: 'Pharmacie', montant: '12', date: '22/12/26', cat: 'Santé' });
+    await sauver(P); await dlg(P, 'NAS inaccessible'); await bouton(P, 'Copie dans Téléchargements');
+    await P.locator('#dlgBack.show').waitFor({ state: 'hidden' });
+    assert.equal(await P.evaluate(() => nbModifs()), 1); assert.equal(saves(nas).length, 1);
+    // De retour : rappel à l'ouverture, sauvegarde à la main.
+    nas.ok = true; await P.evaluate(() => flushIDB()); await P.reload(); await demarree(P);
+    await P.locator('#partage:has-text("Tu as 1 modification non sauvegardée")').waitFor();
+    assert.equal(saves(nas).length, 1, 'aucune sauvegarde automatique');
+
+    // Maman sauvegarde exactement en même temps, juste après : les deux croient avoir réussi, rien n'est perdu.
+    await ajouterOperation(M, { dest: 'Boucher', montant: '30', date: '21/12/26', cat: 'Alimentation' });
+    await M.evaluate(() => { avantSauvegarde = async () => true; }); // sa vérification a eu lieu avant l'écriture de Papa
+    await P.click('#partage button:has-text("Sauvegarder")'); await aJour(P);
+    await M.waitForTimeout(1100); await M.evaluate(() => { PT.noms = PT.noms.filter(n => !/_n2_/.test(n)); }); await sauver(M); await aJour(M);
+    assert.deepEqual(saves(nas).map(n => n.match(/_n\d+_\w+/)[0]).sort(), ['_n1_Papa', '_n2_Maman', '_n2_Papa']);
+    await P.evaluate(() => verifierPartage()); await P.click('#partage button:has-text("Charger")'); await dlg(P, 'Version plus récente');
+    await bouton(P, 'Charger la version de Maman');
+    await P.locator('.rp-carte:has-text("Pharmacie")').waitFor(); // sa sauvegarde écrasée est proposée à la reprise
+    await P.click('.rp-carte button:has-text("Reprendre")'); await fenetreOperationPrete(P); await P.click('#overlay button.primary:has-text("Enregistrer")');
+    await P.click('#rp-fermer:has-text("Terminé")'); await sauver(P); await aJour(P);
+    assert.equal((await operations(P)).length, 3);
+
+    // Repartir exprès de la version de Maman (plus ancienne)
+    await M.evaluate(() => verifierPartage()); await reglages(M, 'rg-partage'); await M.evaluate(() => renderReglages());
+    await M.click('#rg-partage-repartir'); await dlg(M, 'Repartir de la version affichée'); await bouton(M, 'Repartir d’ici');
+    await jusqua(() => saves(nas).some(n => /_n4_Maman/.test(n)), 'nouvelle version n° 4');
+    await P.evaluate(() => verifierPartage()); await P.click('#partage button:has-text("Charger")'); await dlg(P, 'Version plus récente'); await bouton(P, 'Charger la version de Maman');
+    await P.waitForFunction(() => scal('SELECT COUNT(*) FROM operation') === 2);
+    assert.equal(await P.isVisible('#ov-reprise'), false, 'version remplacée exprès : rien à ressaisir');
+    assert.deepEqual(P.erreurs, []); assert.deepEqual(M.erreurs, []);
+  } finally { await papa.navigateur.close(); await maman.navigateur.close(); }
+});
+
+test('comptes partagés (PC) : dossier choisi dans Chrome, version de l’autre chargée', async () => {
+  const { navigateur, page } = await ouvrir({ preparer: c => c.addInitScript(fauxChoixDeDossier) });
+  try {
+    await reglages(page, 'rg-sauvegarde'); await page.click('#rg-btns button:has-text("Choisir un dossier")');
+    await page.locator('#rg-dossier:has-text("Comptes")').waitFor();
+    await activerPartage(page, 'PC'); await page.locator('#rg-partage-suite').waitFor();
+    await versRegistre(page);
+    await ajouterOperation(page, { dest: 'Loyer', montant: '620', date: '01/12/26', cat: 'Logement' });
+    await page.click('button[onclick="sauvegarder()"]:visible'); await aJour(page);
+    const [f] = (await fichiersDuDossier(page)).filter(n => n.startsWith('comptes_'));
+    assert.match(f, /_n1_PC\.sqlite$/);
+    // la même base, sauvegardée plus tard par Maman
+    await page.evaluate(async f => {
+      const d = await (await navigator.storage.getDirectory()).getDirectoryHandle('Comptes');
+      const b = new SQL.Database(new Uint8Array(await (await (await d.getFileHandle(f)).getFile()).arrayBuffer())), n = f.replace('_n1_PC', '_n2_Maman');
+      b.run("UPDATE operation SET montant=-65000"); b.run("UPDATE meta SET valeur=? WHERE cle='sv_nom'", [n]); b.run("UPDATE meta SET valeur='2' WHERE cle='rev'");
+      const w = await (await d.getFileHandle(n, { create: true })).createWritable(); await w.write(b.export()); await w.close();
+      PT.t = 0;
+    }, f);
+    await page.keyboard.press('a'); await dlg(page, 'Version plus récente'); await bouton(page, 'Charger la version de Maman');
+    await page.waitForFunction(() => scal('SELECT montant FROM operation') === -65000 && !gardeOccupee);
+    await page.keyboard.press('a'); await fenetreOperationPrete(page); // vérifié à l'instant : tout de suite
+    assert.deepEqual(page.erreurs, []);
+  } finally { await navigateur.close(); }
+});
+
+test('comptes partagés : virement, opération répartie, statuts et suppression repris tels quels', async () => {
+  const { navigateur, page: P } = await ouvrirTelephone();
+  try {
+    await P.evaluate(() => {
+      run("INSERT INTO compte(nom,type,solde_initial) VALUES('Livret','epargne',0)");
+      const c = scal('SELECT id FROM compte LIMIT 1'), livret = scal("SELECT id FROM compte WHERE nom='Livret'");
+      const op = (compte, m, tiers, date, cree, vent) => {
+        run("INSERT OR IGNORE INTO tiers(nom,date_creation) VALUES(?,'c')", [tiers]);
+        run('INSERT INTO operation(compte_id,date_operation,montant,tiers_id,cat_path,date_creation) VALUES(?,?,?,(SELECT id FROM tiers WHERE nom=?),?,?)', [compte, date, m, tiers, vent[0][0], cree]);
+        const id = lastId();
+        vent.forEach(([cat, v]) => { run('INSERT INTO ventilation(operation_id,categorie_id,montant) VALUES(?,?,?)', [id, upsertCategorie(cat), v]); });
+        return id;
+      };
+      const a = op(c, -1500, 'Cinéma', '2026-12-02', 'c1', [['Loisirs', -1500]]), b = op(c, -900, 'Bus', '2026-12-03', 'c2', [['Transport', -900]]);
+      const depart = db.export();
+      // ma version : un virement pointé, une opération répartie, Cinéma supprimé, Bus pointé
+      openModal(null); setType('virement'); $id('i-vircompte').value = livret; $id('i-montant').value = '100'; $id('i-date').value = '05/12/26';
+      saveOp(); const v = scal('SELECT MAX(id) FROM operation WHERE montant=-10000'); run("UPDATE operation SET statut='pointe' WHERE id=?", [v]);
+      op(c, -5000, 'Leclerc', '2026-12-06', 'c3', [['Alimentation', -3000], ['Maison', -2000]]);
+      run('UPDATE operation SET supprime=1 WHERE id=?', [a]); run("UPDATE operation SET statut='pointe' WHERE id=?", [b]);
+      const A = photoBase(db), base = new SQL.Database(depart), B = photoBase(base);
+      remplacerBase(depart); ajouterReprise(listeReprise(A, B, photoBase(db)), 'Maman', null); render(); ouvrirReprise();
+      function $id(x) { return document.getElementById(x); }
+    });
+    const enregistrer = async () => { await P.click('.rp-carte button.primary'); await P.locator('#overlay.show').waitFor(); await P.click('#overlay button.primary:has-text("Enregistrer")'); };
+    await P.locator('.rp-carte:has-text("1 sur 4")').waitFor(); assert.match(await P.textContent('.rp-carte'), /Virement ajouté.*→ Livret/s); await enregistrer();
+    await P.locator('.rp-carte:has-text("2 sur 4")').waitFor(); assert.match(await P.textContent('.rp-carte'), /répartie/); await enregistrer();
+    await P.locator('.rp-carte:has-text("3 sur 4")').waitFor(); await P.click('.rp-carte button:has-text("Supprimer")'); await P.click('#dlgFoot button:has-text("Mettre à la corbeille")');
+    await P.locator('.rp-carte:has-text("4 sur 4")').waitFor(); await P.click('.rp-carte button:has-text("Appliquer")');
+    await P.click('#rp-fermer:has-text("Terminé")');
+    const ops = await P.evaluate(() => qy(`SELECT c.nom c,o.montant m,o.statut s,o.supprime x,(SELECT COUNT(*) FROM ventilation v WHERE v.operation_id=o.id) v,o.miroir_id IS NOT NULL l
+      FROM operation o JOIN compte c ON c.id=o.compte_id ORDER BY o.date_operation,o.montant`).map(o => [o.m, o.s, o.x, o.v, !!o.l]));
+    assert.deepEqual(ops, [[-1500, 'non_pointe', 1, 1, false], [-900, 'pointe', 0, 1, false], [-10000, 'pointe', 0, 1, true], [10000, 'non_pointe', 0, 1, true], [-5000, 'non_pointe', 0, 2, false]]);
+    assert.equal(await P.isVisible('#partage'), false);
+    assert.deepEqual(P.erreurs, []);
+  } finally { await navigateur.close(); }
+});

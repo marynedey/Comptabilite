@@ -18,6 +18,10 @@ de sauvegarde).
   sauvegarder) et dans l'appli Android. Ailleurs (Firefox, Chrome sur téléphone), la rubrique l'explique et
   les sauvegardes vont dans Téléchargements. Si le dossier n'est plus accessible, l'app propose
   d'enregistrer dans Téléchargements. Le message après la sauvegarde indique le fichier et le dossier.
+- **Comptes partagés** (désactivé par défaut) : plusieurs appareils tiennent les mêmes comptes avec un dossier commun
+  (NAS). L'app vérifie que tu as la dernière version à l'ouverture, avant la première modification et avant chaque
+  sauvegarde ; elle prévient si un autre appareil a des modifications en cours, et repropose une à une les tiennes si
+  vous avez modifié en même temps. À activer sur chaque appareil, avec un nom différent.
 
 ## Appli Android
 
@@ -43,7 +47,8 @@ Le site (PC, Chrome/Edge) ne change pas.
 
 - `mobile/preparer.mjs` copie l'app web dans `mobile/www/` (sans `sw.js` : dans l'appli, c'est elle qui
   propose les mises à jour), puis `cap sync` la range dans le projet Android `mobile/android/`.
-- Module natif `MesComptesPlugin.java`, volontairement limité : écrire une sauvegarde (nom
+- Module natif `MesComptesPlugin.java`, volontairement limité : pour les comptes partagés, lister et lire les
+  sauvegardes de l'app dans le dossier choisi et y tenir le fichier « en-cours_… » ; écrire une sauvegarde (nom
   `comptes_….sqlite` uniquement) dans Téléchargements, installer une mise à jour venue de
   `https://marynedey.github.io/Comptabilite/android/` uniquement.
 - La version de l'APK est celle de `js/app.js` (`versionCode` = X·10000 + Y·100 + Z) : une seule commande

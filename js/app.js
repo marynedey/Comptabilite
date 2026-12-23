@@ -2,7 +2,7 @@
    Mes comptes — moteur SQLite intégré (sql.js) + IndexedDB
    ============================================================ */
 const APP_VERSION=1;
-const VERSION = '2.24.0'; // = version du service worker (sw.js) ; changer avec « npm run nouvelle-version »
+const VERSION = '2.25.0'; // = version du service worker (sw.js) ; changer avec « npm run nouvelle-version »
 const APP_BUILD='v'+VERSION;
 const IDB='mescomptes',STORE='db',KEY='main';
 const PAGE_SIZE=100;
@@ -226,7 +226,8 @@ function touch(action,detail){
     undoBase=db.export();majBoutonUndo();
   }
   invalidateCaches();setMeta('updated',nowTS());refreshDirty();
-  clearTimeout(saveTimer);saveTimer=setTimeout(flushIDB,900);}
+  clearTimeout(saveTimer);saveTimer=setTimeout(flushIDB,900);
+  partageApresModif();}
 function refreshDirty(){try{dirty=scal('SELECT COUNT(*) FROM journal WHERE sauve=0')||0;}catch(e){dirty=0;}updateStatus();}
 async function voirModifications(){
   const rows=qy("SELECT id,ts,action,detail FROM journal WHERE sauve=0 ORDER BY id DESC LIMIT 300");
@@ -568,6 +569,12 @@ function sectionsGuide(mob){
       mob?'En haut à droite, la flèche vers le haut ↑ sauvegarde. Le point orange dessus : des modifications ne sont pas encore sauvegardées. Plus › « Voir le détail » les liste.':'Le nombre de modifications non sauvegardées s’affiche en haut.',
       (mob?'La flèche vers le bas ↓, à côté,':'« Charger »')+' ouvre une sauvegarde (elle remplace les données de cet appareil).',
       '« Annuler la dernière modification » et la <b>Corbeille</b> rattrapent une erreur.']],
+    ['Comptes partagés','M9 11a3 3 0 100-6 3 3 0 000 6zM3 20a6 6 0 0112 0M16 6a3 3 0 010 6M17 14a6 6 0 014 6',[
+      'Pour tenir les mêmes comptes à plusieurs (deux téléphones, un ordinateur) avec un dossier commun, sur un NAS par exemple. À activer sur chaque appareil : Réglages › Comptes partagés, avec un nom différent (Maman, Papa…).',
+      'Avant ta première modification et avant chaque sauvegarde, l’app regarde si une version plus récente existe et propose de la charger. On ne peut pas sauvegarder par-dessus une version qu’on n’a pas chargée.',
+      'NAS inaccessible : tu peux modifier quand même. La vérification se fera à la sauvegarde ; un VPN permet de la faire hors de chez toi.',
+      '« Papa a des modifications en cours » : il n’a pas encore sauvegardé. Mieux vaut attendre, sinon l’un de vous devra ressaisir les siennes.',
+      'Si vous avez modifié tous les deux, l’app charge la version du dossier, puis repropose tes modifications une à une (<b>À ressaisir</b>). « Ignorer » n’en reprend pas une ; « Continuer plus tard » garde la liste. Ta version d’avant reste dans le dossier, dans un fichier <code>ecartee_…</code>.']],
     ['Relevé de banque','M6 3h9l4 4v14H6zM9 14l2 2 4-4',[
       '« Pointer avec un relevé PDF » compare le relevé de la banque à tes opérations : ce qui correspond passe en pointé, il reste ce qui manque d’un côté ou de l’autre.',
       'Une ligne du relevé sans correspondance : « Lier » à une opération, ou l’ajouter.',
@@ -660,6 +667,7 @@ function fermerFeuilles(){
   if(document.body.classList.contains('filtres-ouverts')){fermerFiltres();return true;}
   const l=document.getElementById('m-comptes');if(l&&!l.hidden){fermerListeComptes();return true;}
   const ov=document.getElementById('overlay');if(ov&&ov.classList.contains('show')){closeModal();return true;}
+  const rp=document.getElementById('ov-reprise');if(rp&&!rp.hidden){fermerReprise();return true;}
   const fi=document.getElementById('m-fiche');if(fi&&!fi.hidden){fermerFiche();return true;}
   const ca=document.getElementById('m-catana');if(ca&&!ca.hidden){caRetour();return true;}
   if(state.view==='analyse'&&MA.chemin.length){anaMobileRemonter();return true;}
@@ -1269,6 +1277,7 @@ async function boot(){
   if(restored){const n=scal('SELECT COUNT(*) FROM operation WHERE supprime=0');
     if(n)annoncerChargement(n);}
   if(!idbOK)dlgAlert("Le stockage local de ce navigateur n'est pas disponible ici.\nL'application fonctionne, mais pense à Sauvegarder avant de fermer.",'Attention');
+  chargerReprise();demarrerPartage();
   if(enAppli())demarrerAppli();
 }
 
@@ -3171,7 +3180,7 @@ function setType(t){state.addType=t;document.querySelectorAll('#seg button').for
 }
 
 function openModal(id,focus){
-  state.retourFiche=null;
+  state.retourFiche=null;state.reprise=null;
   const o=id?qy(`SELECT o.*,t.nom dest FROM operation o LEFT JOIN tiers t ON t.id=o.tiers_id WHERE o.id=?`,[id])[0]:null;
   if(id&&!o)return;
   state.editing=o?o.id:null;
@@ -3257,7 +3266,7 @@ function dupliquerOp(){
   const copie={type:state.addType,entrant:state.virEntrant,vent:state.vent?state.vent.map(l=>Object.assign({},l)):null,
     prev:document.getElementById('i-prev').checked,vir:(document.getElementById('i-vircompte')||{}).value,
     champs:['i-dest','i-cat0','i-cat1','i-cat2','i-montant','i-comm'].map(id=>[id,val(id)])};
-  openModal(null);
+  openModal.brut(null);
   setType(copie.type);state.virEntrant=copie.entrant;
   const vc=document.getElementById('i-vircompte');if(vc&&copie.vir)vc.value=copie.vir;
   copie.champs.forEach(([id,v])=>{document.getElementById(id).value=v;});
@@ -3273,6 +3282,7 @@ function dupliquerOp(){
   toast('Copie prête : vérifie la date, puis Enregistrer');
 }
 function closeModal(){document.getElementById('overlay').classList.remove('show');state.editing=null;closeAC();
+  if(state.reprise!=null){retourReprise();return;}
   const f=state.retourFiche;state.retourFiche=null;
   if(f&&scal('SELECT COUNT(*) FROM operation WHERE id=? AND supprime=0',[f]))ouvrirFiche(f);}
 function prefill(){const idx=tiersIndex(),v=destEl().value.trim();if(idx[v])setCatFields(idx[v]);}
@@ -3357,7 +3367,7 @@ async function saveOp(){
   const hay=makeHay(dest,ventile?((state.vent||[]).map(l=>l.cat).join(' ')+' '+cat):cat,num,comm,mc,dISO);
   const typ=state.addType==='virement'?'virement':(mc>0?'credit':'debit');
   let prev=document.getElementById('i-prev').checked?1:0;
-  let _jrn=null;
+  let _jrn=null,idEnreg=state.editing;
   if(state.editing){
     const cur=qy('SELECT statut,montant FROM operation WHERE id=?',[state.editing])[0];
     if(cur&&cur.statut==='rapproche'){
@@ -3376,7 +3386,7 @@ async function saveOp(){
   }else{
     run(`INSERT INTO operation(compte_id,type,date_operation,montant,tiers_id,numero,commentaire,statut,previsionnel,supprime,cat_path,hay,date_creation)
       VALUES(?,?,?,?,?,?,?,'non_pointe',?,0,?,?,?)`,[state.acc,typ,dISO,mc,tid,num,comm,prev,cat,hay,nowTS()]);
-    const _oid=lastId();
+    const _oid=idEnreg=lastId();
     if(lignesV){lignesV.forEach(l=>run('INSERT INTO ventilation(operation_id,categorie_id,montant) VALUES(?,?,?)',[_oid,l.cid,l.montant]));}
     else run('INSERT INTO ventilation(operation_id,categorie_id,montant) VALUES(?,?,?)',[_oid,cid,mc]);
     _jrn=['Ajout',dest+' · '+eur(mc)+' · '+isoToFr(dISO)];
@@ -3384,6 +3394,7 @@ async function saveOp(){
   }
   if(tid)run('UPDATE tiers SET date_dernier_paiement=MAX(COALESCE(date_dernier_paiement,\'\'),?),categorie_defaut_id=? WHERE id=?',[dISO,cid,tid]);
   const majCompare=REL&&REL.res&&REL.relCompte&&REL.compteId!=null;
+  repriseEnregistree(idEnreg);
   closeModal();touch(_jrn?_jrn[0]:null,_jrn?_jrn[1]:null);
   if(majCompare){lancerComparaison(REL.relCompte,REL.compteId,true);toast('Comparaison mise à jour');}
   else render();
@@ -3409,6 +3420,7 @@ async function saveVirement(){
   // côté de l'opération éditée (moi) et côté miroir (lui)
   const moi=entrant?{c:dst,m:abs,t:tDst,h:hayDst}:{c:src,m:-abs,t:tSrc,h:haySrc};
   const lui=entrant?{c:src,m:-abs,t:tSrc,h:haySrc}:{c:dst,m:abs,t:tDst,h:hayDst};
+  let idEnreg=state.editing;
   if(state.editing){
     const cur=qy('SELECT statut,miroir_id,montant FROM operation WHERE id=?',[state.editing])[0];
     if(cur&&cur.statut==='rapproche'){
@@ -3437,7 +3449,7 @@ async function saveVirement(){
   }else{
     run(`INSERT INTO operation(compte_id,type,date_operation,montant,tiers_id,commentaire,statut,previsionnel,supprime,cat_path,hay,date_creation)
       VALUES(?,'virement',?,?,?,?,'non_pointe',?,0,?,?,?)`,[state.acc,dISO,-abs,tSrc,comm,prev,catV,haySrc,nowTS()]);
-    const oidSrc=lastId();
+    const oidSrc=idEnreg=lastId();
     run('INSERT INTO ventilation(operation_id,categorie_id,montant) VALUES(?,?,?)',[oidSrc,cid,-abs]);
     run(`INSERT INTO operation(compte_id,type,date_operation,montant,tiers_id,commentaire,statut,previsionnel,supprime,cat_path,hay,miroir_id,date_creation)
       VALUES(?,'virement',?,?,?,?,'non_pointe',?,0,?,?,?,?)`,[cible,dISO,abs,tDst,comm,prev,catV,hayDst,oidSrc,nowTS()]);
@@ -3446,6 +3458,7 @@ async function saveVirement(){
     run('INSERT INTO ventilation(operation_id,categorie_id,montant) VALUES(?,?,?)',[oidDst,cid,abs]);
     toast('Virement cr\u00e9\u00e9 (op\u00e9ration miroir ajout\u00e9e dans \u00ab '+nomDst+' \u00bb)');
   }
+  repriseEnregistree(idEnreg);
   closeModal();touch('Virement',eur(abs)+' de '+nomSrc+' vers '+nomDst);render();
 }
 async function deleteOp(){
@@ -3492,39 +3505,52 @@ function annulOp(){
    Sauvegarde / chargement fichier
    ============================================================ */
 /* nom du fichier de sauvegarde (le module natif de l'appli n'accepte que ce format) */
-function nomSauvegarde(d){
+function nomSauvegarde(d,n,par){ // n, par : comptes partagés
   const p2=x=>String(x).padStart(2,'0');
   const stamp=d.getFullYear()+'-'+p2(d.getMonth()+1)+'-'+p2(d.getDate())+'_'+p2(d.getHours())+'h'+p2(d.getMinutes())+'m'+p2(d.getSeconds());
-  return 'comptes_'+stamp+'.sqlite';}
+  return 'comptes_'+stamp+(n?'_n'+n+'_'+par:'')+'.sqlite';}
 function messageSauvegarde(dossier,nom){return 'Sauvegarde enregistrée dans « '+dossier+' » : '+nom;}
 /* Sauvegarder : dans le dossier choisi dans les Réglages, sinon dans Téléchargements. Si le dossier
    n'est plus accessible, on propose Téléchargements. Compté sauvegardé seulement si le fichier est écrit. */
 let sauvegardeEnCours=false;
-async function sauvegarder(){
+/* forcer (comptes partagés) : faire exprès de la version affichée la dernière version, même si le dossier en a une autre */
+async function sauvegarder(forcer){
   if(sauvegardeEnCours)return;sauvegardeEnCours=true;
   toastDurable('Sauvegarde en cours…');await nextFrame(); // affiché avant le travail (la base peut être grosse)
-  try{await sauvegarderMaintenant();}finally{sauvegardeEnCours=false;const t=document.getElementById('toast');if(t.dataset.durable){t.classList.remove('show');delete t.dataset.durable;}}
+  try{if(!PARTAGE.actif||await avantSauvegarde(forcer===true))await sauvegarderMaintenant(forcer===true);}finally{sauvegardeEnCours=false;fermerToastDurable();}
 }
-async function sauvegarderMaintenant(){
+function fermerToastDurable(){const t=document.getElementById('toast');if(t.dataset.durable){t.classList.remove('show');delete t.dataset.durable;}}
+async function sauvegarderMaintenant(forcer){
+  const partage=PARTAGE.actif;
   // le n° et la date de cette sauvegarde sont écrits AVANT l'export : ils sont dans le fichier (avant, ils n'étaient notés
   // qu'après : en rechargeant ce fichier, on retrouvait l'ancien n° et pas de date). Sauvegarde ratée : on les remet.
-  const avant={rev:getMeta('rev',0),le:getMeta('sauvegarde_le',null)};let faite=false;
-  const sauvegardeFaite=()=>{faite=true;marquerSauvegarde();};
+  const avant={rev:getMeta('rev',0),sauvegarde_le:getMeta('sauvegarde_le',null),sv_nom:getMeta('sv_nom',null),sv_lignee:getMeta('sv_lignee',null)};let faite=false;
+  const jusqua=scal('SELECT MAX(id) FROM journal')||0; // une modification faite pendant l'écriture n'est pas dans le fichier
+  const sauvegardeFaite=()=>{faite=true;marquerSauvegarde(jusqua);};
   let data,nom;
-  try{const ts=nowTS();setMeta('updated',ts);setMeta('rev',(+avant.rev)+1);setMeta('sauvegarde_le',ts);data=db.export();nom=nomSauvegarde(new Date());}
+  try{
+    const d=new Date(),ts=nowTS();nom=nomSauvegarde(d);let rev=(+avant.rev)+1;
+    if(partage){
+      rev=prochainNumero(PT.noms);nom=nomSauvegarde(d,rev,PARTAGE.nom);
+    }
+    if(partage||avant.sv_lignee!=null)noterLignee(avant.sv_nom,partage&&forcer);
+    setMeta('sv_nom',nom);
+    setMeta('updated',ts);setMeta('rev',rev);setMeta('sauvegarde_le',ts);data=db.export();}
   catch(e){remettreMeta(avant);dlgAlert('Échec de la sauvegarde : '+e.message,'Erreur');return;}
   const dossier=await dossierSauvegarde();
   try{
     if(dossier){
       try{await ecrireDansDossier(dossier,nom,data);}
       catch(e){
+        if(partage){dlgAlert('La sauvegarde n’a pas pu être écrite sur le NAS ('+(e.message||e)+').\n\nTes modifications sont gardées dans l’app. Vérifie la connexion (VPN) et réessaie.','Sauvegarde');return;}
         const ok=await dlgConfirm('Le dossier « '+dossier.nom+' » n’est pas accessible ('+(e.message||e)+').\n\n'+
           'Enregistrer la sauvegarde dans Téléchargements à la place ?\nTu peux choisir un autre dossier dans les Réglages.',
           'Sauvegarde','Enregistrer dans Téléchargements');
         if(!ok)return;
         await versTelechargements(nom,data);sauvegardeFaite();toast(messageSauvegarde('Téléchargements',nom));return;
       }
-      sauvegardeFaite();
+      if(partage&&await sauvegardeDepassee()){remettreMeta(avant);faite=true;fermerToastDurable();await proposerDerniere();return;}
+      sauvegardeFaite();if(partage)apresSauvegardePartagee(nom);
       // case « Aussi dans Téléchargements » : une 2e copie ; si elle échoue, la sauvegarde dans le dossier reste faite
       if(REGLAGES.aussiTelechargements){
         try{await versTelechargements(nom,data);}
@@ -3537,7 +3563,7 @@ async function sauvegarderMaintenant(){
   }catch(e){dlgAlert('Échec de la sauvegarde : '+(e.message||e),'Erreur');}
   finally{if(!faite)remettreMeta(avant);}
 }
-function remettreMeta(avant){setMeta('rev',avant.rev);if(avant.le==null)run("DELETE FROM meta WHERE cle='sauvegarde_le'");else setMeta('sauvegarde_le',avant.le);}
+function remettreMeta(avant){Object.keys(avant).forEach(k=>{if(avant[k]==null)run('DELETE FROM meta WHERE cle=?',[k]);else setMeta(k,avant[k]);});}
 async function ecrireDansDossier(dossier,nom,data){
   if(enAppli()){await natif('enregistrer',{nom,donnees:enBase64(data),dossier:true});return;}
   const h=dossier.handle; // le navigateur peut redemander l'autorisation (le clic sur Sauvegarder le permet)
@@ -3646,6 +3672,7 @@ function basculerMontants(){document.body.classList.toggle('montants-masques');m
 function majOeil(){const m=document.body.classList.contains('montants-masques');
   document.querySelectorAll('.m-oeil').forEach(b=>b.setAttribute('aria-label',m?'Afficher les montants':'Masquer les montants'));}
 async function renderReglages(){
+  renderReglagesPartage();
   [['rg-theme',REGLAGES.theme],['rg-recherche',REGLAGES.recherche]].forEach(([id,v])=>
     document.querySelectorAll('#'+id+' button').forEach(b=>b.setAttribute('aria-checked',String(b.dataset.v===v))));
   document.getElementById('rg-masquer').checked=REGLAGES.masquer;
@@ -3666,9 +3693,10 @@ async function renderReglages(){
   document.getElementById('rg-aussi-bloc').hidden=!d;document.getElementById('rg-aussi').checked=REGLAGES.aussiTelechargements;
   document.getElementById('rg-dossier').textContent=d?d.nom:'Téléchargements';
   document.getElementById('rg-btns').hidden=!possible;
-  document.getElementById('rg-defaut').hidden=!d;
+  document.getElementById('rg-defaut').hidden=!d||PARTAGE.actif; // comptes partagés : il faut un dossier commun
   document.getElementById('rg-note').textContent=!possible
     ?'Ce navigateur ne permet pas de choisir un dossier : les sauvegardes vont dans Téléchargements.'
+    :d&&PARTAGE.actif?'Comptes partagés : ce dossier doit être le même sur tous les appareils.'
     :d?'Si ce dossier n’est plus accessible, l’app proposera d’enregistrer dans Téléchargements.':'Par défaut, les sauvegardes vont dans Téléchargements.';
 }
 async function choisirDossierSauvegarde(){
@@ -3677,6 +3705,7 @@ async function choisirDossierSauvegarde(){
     if(enAppli()){const r=await natif('choisirDossier');if(!r||!r.nom)return;nom=r.nom;}
     else{const h=await window.showDirectoryPicker({id:'sauvegardes',mode:'readwrite'});await idbPutKey('dossierSauvegarde',h);nom=h.name;}
     toast('Les sauvegardes iront dans « '+nom+' »');
+    if(PARTAGE.actif){PT.t=0;verifierPartage(true).then(renderReglages);}
   }catch(e){if(!e||e.name!=='AbortError')dlgAlert('Impossible d’utiliser ce dossier.\n\n'+((e&&e.message)||e),'Réglages');}
   finally{renderReglages();}
 }
@@ -3685,8 +3714,17 @@ async function oublierDossierSauvegarde(){
   catch(e){dlgAlert('Impossible de changer ce réglage.\n\n'+(e.message||e),'Réglages');return;}
   renderReglages();toast('Les sauvegardes iront dans « Téléchargements »');
 }
-function marquerSauvegarde(){
-  run('UPDATE journal SET sauve=1 WHERE sauve=0');refreshDirty();flushIDB();
+function marquerSauvegarde(jusqua){
+  run('UPDATE journal SET sauve=1 WHERE sauve=0 AND id<=?',[jusqua]);refreshDirty();flushIDB();
+}
+/* les données d'un fichier de sauvegarde remplacent celles de l'app */
+function remplacerBase(buf){
+  const neuve=new SQL.Database(buf);db.close();db=neuve;db.run(SCHEMA);migrer();try{renommerVirements();}catch(_){}invalidateCaches();try{db.run('ANALYZE');}catch(_){}
+  state.acc=+scal('SELECT id FROM compte WHERE actif=1 ORDER BY ordre_affichage,id LIMIT 1');
+  // fichier d'avant la 2.20.3 : pas de date de sauvegarde dedans ; « updated » y a été noté juste avant l'export
+  if(getMeta('sauvegarde_le',null)==null&&getMeta('updated',null))setMeta('sauvegarde_le',getMeta('updated'));
+  state.page=1;try{run('UPDATE journal SET sauve=1 WHERE sauve=0');}catch(_){}
+  refreshDirty();undoReset();
 }
 async function chargerFichier(inp){
   const f=inp.files&&inp.files[0];inp.value='';if(!f)return;
@@ -3710,15 +3748,639 @@ async function chargerFichier(inp){
   if(!ok)return;
   busy('Chargement…');await nextFrame();
   try{
-    db.close();db=new SQL.Database(buf);db.run(SCHEMA);migrer();try{renommerVirements();}catch(_){}invalidateCaches();try{db.run('ANALYZE');}catch(_){}
-    state.acc=+scal('SELECT id FROM compte WHERE actif=1 ORDER BY ordre_affichage,id LIMIT 1');
-    // fichier d'avant la 2.20.3 : pas de date de sauvegarde dedans ; « updated » y a été noté juste avant l'export
-    if(getMeta('sauvegarde_le',null)==null&&getMeta('updated',null))setMeta('sauvegarde_le',getMeta('updated'));
-    state.page=1;try{run('UPDATE journal SET sauve=1 WHERE sauve=0');}catch(_){}
-    refreshDirty();undoReset();await flushIDB();unbusy();render();
+    remplacerBase(buf);
+    await flushIDB();unbusy();render();
     toast('Sauvegarde chargée');
+    if(PARTAGE.actif){PT.t=0;verifierPartage();}
   }catch(e){unbusy();await dlgAlert('Échec du chargement : '+e.message,'Erreur');}
 }
+
+/* ============================================================
+   Comptes partagés — plusieurs appareils sur le même dossier (NAS)
+   ------------------------------------------------------------
+   Chaque sauvegarde porte dans son nom son n° de version et le nom de l'appareil :
+   comptes_2026-12-23_14h05m12s_n13_Papa.sqlite. La base garde (meta) le nom de la sauvegarde dont elle vient
+   (sv_nom) et celles d'avant (sv_lignee) : lister le dossier suffit donc à savoir si on a la dernière version.
+   La dernière version du dossier gagne toujours : on ne sauvegarde jamais par-dessus une version qu'on n'a pas chargée.
+   Vérifié à l'ouverture (sans bloquer), avant la 1re modification et avant chaque sauvegarde.
+   « en-cours_…_Papa.txt » dans le dossier prévient l'autre que Papa a des modifications non sauvegardées.
+   Réglages de l'appareil (mc.partage) et liste « À ressaisir » (mc.reprise) : localStorage, jamais dans la base.
+   ============================================================ */
+const NOM_APPAREIL='[\\p{L}\\p{N}][\\p{L}\\p{M}\\p{N} -]{0,19}';
+const RE_SAUVEGARDE=new RegExp('^comptes_(\\d{4}-\\d{2}-\\d{2})_(\\d{2})h(\\d{2})m(\\d{2})s?(?:_n(\\d{1,6})_('+NOM_APPAREIL+'))?\\.sqlite$','u');
+const RE_EN_COURS=new RegExp('^en-cours_(\\d{4}-\\d{2}-\\d{2})_(\\d{2})h(\\d{2})_('+NOM_APPAREIL+')\\.txt$','u');
+/* nom d'appareil utilisable dans un nom de fichier : lettres, chiffres, espaces, tirets ; 20 caractères */
+function nomAppareil(t){return String(t||'').normalize('NFC').replace(/[^\p{L}\p{M}\p{N} -]/gu,' ').replace(/\s+/g,' ').replace(/^[ -]+/,'').slice(0,20).trim();}
+function lireNomSauvegarde(nom){const m=RE_SAUVEGARDE.exec(nom);
+  return m?{nom,le:m[1]+' '+m[2]+':'+m[3]+':'+m[4],n:m[5]?+m[5]:null,par:m[6]||null}:null;}
+function lireNomEnCours(nom){const m=RE_EN_COURS.exec(nom);return m?{nom,le:m[1]+' '+m[2]+':'+m[3]+':00',par:m[4]}:null;}
+/* la dernière sauvegarde du dossier : le plus grand n° (les horloges des appareils n'y changent rien) ; une sauvegarde
+   sans n° (option désactivée, ancienne version de l'app) compte si elle a été faite après */
+function derniereSauvegarde(noms){
+  const L=noms.map(lireNomSauvegarde).filter(Boolean),plus=(a,b,k)=>!a||k(b)>k(a)?b:a;
+  const num=L.filter(s=>s.n!=null).reduce((a,b)=>plus(a,b,s=>String(s.n).padStart(6,'0')+s.le+s.nom),null);
+  const sans=L.filter(s=>s.n==null).reduce((a,b)=>plus(a,b,s=>s.le+s.nom),null);
+  return num&&sans?(sans.le>num.le?sans:num):num||sans;
+}
+const secondes=ts=>new Date(ts.replace(' ','T')).getTime()/1000;
+/* s est-elle la sauvegarde dont viennent mes données ? moi = {nom, le} (nom inconnu avant la 2.25 : même heure, à 2 s près) */
+const estMaVersion=(s,moi)=>moi.nom?s.nom===moi.nom:!!moi.le&&Math.abs(secondes(s.le)-secondes(moi.le))<=2;
+/* 'ajour' | 'ancienne' (une version que je n'ai pas) | 'vide' (dossier vide alors que j'y ai déjà sauvegardé : pas fiable).
+   moi.lignee : les versions à l'origine de la mienne, donc déjà comprises dedans */
+function comparerVersions(noms,moi){
+  const vues=moi.lignee||[],d=derniereSauvegarde(noms.filter(n=>n===moi.nom||vues.indexOf(n)<0)),m=moi.nom?lireNomSauvegarde(moi.nom):null;
+  if(!d)return {etat:m&&m.n!=null&&!derniereSauvegarde(noms)?'vide':'ajour',derniere:null};
+  if(estMaVersion(d,moi))return {etat:'ajour',derniere:d};
+  // ma sauvegarde a été retirée du dossier : la dernière qui reste est plus ancienne que la mienne
+  if(m&&m.n!=null&&(d.n!=null?m.n>d.n:m.le>d.le))return {etat:'ajour',derniere:d};
+  return {etat:'ancienne',derniere:d};
+}
+/* « aujourd’hui à 14h05 », « hier à 18h12 », « le 21/12 à 9h30 » */
+function quandFr(ts,auj){
+  const j=ts.slice(0,10),h=+ts.slice(11,13)+'h'+ts.slice(14,16),hier=isoDe(new Date(auj.getFullYear(),auj.getMonth(),auj.getDate()-1));
+  return (j===isoDe(auj)?'aujourd’hui':j===hier?'hier':'le '+j.slice(8,10)+'/'+j.slice(5,7)+(j.slice(0,4)===String(auj.getFullYear())?'':'/'+j.slice(0,4)))+' à '+h;
+}
+
+/* ---------- état et réglages de cet appareil ---------- */
+function lirePartage(txt){let r={};try{r=JSON.parse(txt||'{}')||{};}catch(e){}
+  const nom=nomAppareil(r.nom);
+  return {actif:r.actif===true&&!!nom,nom,verifie:typeof r.verifie==='string'?r.verifie:null,vus:Array.isArray(r.vus)?r.vus:[]};}
+let PARTAGE=lirePartage(null);
+/* etat : null (pas encore vérifié), 'ajour', 'ancienne', 'inaccessible', 'autorisation' (Chrome doit redemander l'accès) */
+const PT={etat:null,derniere:null,noms:[],enCours:[],t:0,erreur:'',rappel:false,ferme:false,plusTard:null};
+function garderPartage(){try{localStorage.setItem('mc.partage',JSON.stringify(PARTAGE));}catch(e){}}
+function chargerPartage(){try{PARTAGE=lirePartage(localStorage.getItem('mc.partage'));}catch(e){}}
+const maVersion=()=>({nom:getMeta('sv_nom',null),le:getMeta('sauvegarde_le',null),lignee:maLignee()});
+function maLignee(){try{const l=JSON.parse(getMeta('sv_lignee','[]'));return Array.isArray(l)?l:[];}catch(e){return [];}}
+/* versions à l'origine de la prochaine sauvegarde : la mienne et celles d'avant ; tout : celles du dossier aussi (remplacées
+   exprès). Une sauvegarde faite par l'autre au même moment n'y est PAS : c'est ainsi que l'app la reconnaît (« fourche »). */
+function noterLignee(nom,tout){
+  const l=maLignee();if(nom)l.push(nom);
+  if(PT.etat==='ajour'&&PT.derniere&&estMaVersion(PT.derniere,maVersion()))l.push(PT.derniere.nom);
+  if(tout)PT.noms.forEach(n=>{if(lireNomSauvegarde(n))l.push(n);});
+  const n=x=>(lireNomSauvegarde(x)||{}).n||0;
+  setMeta('sv_lignee',JSON.stringify([...new Set(l)].sort((a,b)=>n(a)-n(b)||(a<b?-1:1)).slice(-300)));
+}
+/* modifications faites par la personne : les échéances créées toutes seules (chaque appareil les crée) ne comptent pas */
+const ACTIONS_AUTO="('Échéances récurrentes','Libellés des virements')";
+const nbModifs=()=>db?(scal('SELECT COUNT(*) FROM journal WHERE sauve=0 AND action NOT IN '+ACTIONS_AUTO)||0):0;
+const pluriel=(n,mot)=>n+' '+mot+(n>1?'s':'');
+const txtModifs=n=>pluriel(n,'modification')+' non sauvegardée'+(n>1?'s':'');
+const auteur=s=>s&&s.par?s.par:null;
+const phraseVersion=s=>(auteur(s)?s.par+' a sauvegardé ':'Une sauvegarde plus récente a été faite ')+quandFr(s.le,new Date());
+
+/* ---------- accès au dossier : module natif (Android) ou dossier choisi dans Chrome (PC) ---------- */
+const deBase64=t=>{const s=atob(t),u=new Uint8Array(s.length);for(let i=0;i<s.length;i++)u[i]=s.charCodeAt(i);return u;};
+async function dossierPC(demander){
+  const d=await dossierSauvegarde();if(!d)throw new Error('aucun dossier choisi');
+  const o={mode:'readwrite'};
+  if(d.handle.queryPermission&&await d.handle.queryPermission(o)!=='granted'){
+    let ok=false;if(demander)try{ok=await d.handle.requestPermission(o)==='granted';}catch(e){} // refusé hors d'un clic
+    if(!ok){const e=new Error('Chrome doit autoriser l’accès au dossier');e.autorisation=true;throw e;}
+  }
+  return d.handle;
+}
+const partageLister=async demander=>{
+  let noms=[];
+  if(enAppli())noms=Array.from((await natif('lister')).noms||[]);
+  else for await(const n of (await dossierPC(demander)).keys())noms.push(n);
+  return noms.map(n=>n.normalize('NFC')).filter(n=>RE_SAUVEGARDE.test(n)||RE_EN_COURS.test(n));
+};
+async function partageLire(nom){
+  if(enAppli())return deBase64((await natif('lire',{nom})).donnees);
+  const d=await dossierPC(true);
+  for await(const [n,h] of d.entries())if(n.normalize('NFC')===nom)return new Uint8Array(await (await h.getFile()).arrayBuffer());
+  throw new Error('fichier introuvable : '+nom);
+}
+async function partageEcrire(nom,octets){
+  if(enAppli()){await natif('enregistrer',{nom,donnees:enBase64(octets),dossier:true});return;}
+  const w=await (await (await dossierPC(false)).getFileHandle(nom,{create:true})).createWritable();await w.write(octets);await w.close();
+}
+async function partageRetirer(nom){
+  if(enAppli())await natif('retirerEnCours',{nom});else await (await dossierPC(false)).removeEntry(nom);
+}
+const avecDelai=(p,ms,txt)=>{let t;return Promise.race([p,new Promise((_,non)=>{t=setTimeout(()=>non(new Error(txt||'le dossier ne répond pas')),ms);})]).finally(()=>clearTimeout(t));};
+
+/* ---------- vérification ---------- */
+let verifEnCours=null;
+/* lit le dossier et met l'état à jour ; ne rejette jamais. demander : on est dans un clic, Chrome peut demander l'accès */
+function verifierPartage(demander){
+  if(!verifEnCours)verifEnCours=(async()=>{
+    try{
+      const noms=await avecDelai(partageLister(demander),45000),r=comparerVersions(noms,maVersion());
+      if(r.etat==='vide')throw new Error('le dossier semble vide');
+      Object.assign(PT,{etat:r.etat,derniere:r.derniere,noms,erreur:'',ferme:PT.etat==='inaccessible'?false:PT.ferme});
+      PT.enCours=noms.map(lireNomEnCours).filter(m=>m&&m.par!==PARTAGE.nom);
+      PARTAGE.verifie=nowTS();PARTAGE.vus=PARTAGE.vus.filter(n=>noms.indexOf(n)>=0);garderPartage();
+      if(r.etat==='ajour')PT.plusTard=null;
+      majMarqueur().catch(()=>{});
+    }catch(e){PT.etat=e&&e.autorisation?'autorisation':'inaccessible';PT.erreur=(e&&e.message)||String(e);}
+    PT.t=Date.now();majBandeauPartage();
+    return PT.etat;
+  })().finally(()=>{verifEnCours=null;});
+  return verifEnCours;
+}
+/* attend au plus ms : au-delà, on fait comme si le dossier était inaccessible (la vérification continue derrière) */
+async function verifierVite(ms,demander){
+  try{return await avecDelai(verifierPartage(demander),ms);}
+  catch(e){PT.etat='inaccessible';PT.erreur=e.message;PT.t=Date.now();majBandeauPartage();return PT.etat;}
+}
+/* « Papa a des modifications en cours » : le fichier existe dans le dossier tant que cet appareil a des modifications non
+   sauvegardées. Son heure est celle de la 1re d'entre elles. */
+let majMarqueurT=null,majMarqueurFile=Promise.resolve();
+function majMarqueur(){return majMarqueurFile=majMarqueurFile.catch(()=>{}).then(async()=>{
+  if(!PARTAGE.actif||(PT.etat!=='ajour'&&PT.etat!=='ancienne'))return;
+  const miens=PT.noms.filter(n=>{const m=lireNomEnCours(n);return m&&m.par===PARTAGE.nom;}),n=nbModifs();
+  if(n){
+    if(miens.length)return;
+    const ts=scal('SELECT ts FROM journal WHERE sauve=0 AND action NOT IN '+ACTIONS_AUTO+' ORDER BY id LIMIT 1')||nowTS();
+    const nom='en-cours_'+ts.slice(0,10)+'_'+ts.slice(11,13)+'h'+ts.slice(14,16)+'_'+PARTAGE.nom+'.txt';
+    await partageEcrire(nom,new TextEncoder().encode(PARTAGE.nom+' a des modifications non sauvegardées depuis le '+ts.slice(8,10)+'/'+ts.slice(5,7)+' à '+ts.slice(11,16)+
+      '.\r\nCe fichier est géré par l’app Mes comptes : il disparaît quand '+PARTAGE.nom+' sauvegarde.\r\n'));
+    PT.noms.push(nom);
+  }else for(const m of miens){await partageRetirer(m);PT.noms=PT.noms.filter(x=>x!==m);}
+});}
+// après une modification (touch) : le petit fichier est écrit sans attendre, en arrière-plan
+function partageApresModif(){
+  if(!PARTAGE.actif)return;
+  clearTimeout(majMarqueurT);majMarqueurT=setTimeout(()=>{majMarqueur().catch(()=>{});majBandeauPartage();},1200);
+}
+function demarrerPartage(){
+  chargerPartage();majBandeauPartage();
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden&&PARTAGE.actif&&Date.now()-PT.t>60000){PT.rappel=nbModifs()>0;verifierPartage();}});
+  window.addEventListener('online',()=>{if(PARTAGE.actif)verifierPartage();});
+  if(PARTAGE.actif){PT.rappel=nbModifs()>0;verifierPartage();}
+}
+async function reessayerPartage(){
+  toastDurable('Vérification…');
+  const e=await verifierVite(15000,true);
+  toast(e==='ajour'?'Tu as la dernière version':e==='ancienne'?'Une version plus récente existe':'NAS toujours inaccessible');
+}
+/* bandeau en haut de l'écran : version plus récente, NAS inaccessible, rappel de sauvegarde, l'autre a des modifications
+   en cours, modifications à ressaisir */
+function lignesBandeau(){
+  const L=[],n=nbModifs(),r=REPRISE?REPRISE.items.filter(i=>i.etat==='attente').length:0;
+  if(PARTAGE.actif){
+    if(PT.etat==='ancienne')L.push({cl:'alerte',t:phraseVersion(PT.derniere)+'.',b:'Charger',a:'proposerDerniere()'});
+    else if(PT.etat==='autorisation')L.push({cl:'alerte',t:'Chrome doit autoriser l’accès au dossier partagé.',b:'Autoriser',a:'reessayerPartage()'});
+    else if(PT.etat==='inaccessible'&&!PT.ferme)L.push({cl:'info',t:'NAS inaccessible. Active ton VPN pour vérifier.'+(PARTAGE.verifie?' Dernière vérification : '+quandFr(PARTAGE.verifie,new Date())+'.':''),b:'Réessayer',a:'reessayerPartage()',x:true});
+    else if(PT.etat==='ajour'&&PT.rappel&&n)L.push({cl:'alerte',t:'Tu as '+txtModifs(n)+'.',b:'Sauvegarder',a:'sauvegarder()'});
+    if(PT.etat==='ajour'||PT.etat==='ancienne')PT.enCours.forEach(m=>L.push({cl:'info',t:m.par+' a des modifications en cours depuis '+quandFr(m.le,new Date()).replace(/ à /,' ')+'.'}));
+  }
+  if(r)L.push({cl:'info',t:pluriel(r,'modification')+' à ressaisir.',b:'Reprendre',a:'ouvrirReprise()'});
+  return L;
+}
+function majBandeauPartage(){
+  const el=document.getElementById('partage');if(!el||!db)return;
+  const L=lignesBandeau();el.hidden=!L.length;
+  el.innerHTML=L.map(l=>'<div class="pt-ligne '+l.cl+'"><span>'+esc(l.t)+'</span>'+(l.b?'<button onclick="'+l.a+'">'+l.b+'</button>':'')+
+    (l.x?'<button class="pt-fermer" aria-label="Fermer" onclick="PT.ferme=true;majBandeauPartage()">×</button>':'')+'</div>').join('');
+}
+
+/* ---------- avant une modification ----------
+   Les fonctions qui commencent une modification passent d'abord par ici. Avec des modifications déjà en cours et rien de neuf,
+   ou une vérification de moins d'une minute, elles s'exécutent tout de suite ; sinon on vérifie (4 s au plus). */
+let gardeOccupee=false; // vérification ou chargement en cours : un 2e appui ne lance rien de plus
+let gardeOk=false; // la fonction gardée s'exécute : celles qu'elle appelle (le formulaire…) passent sans redemander
+function modifPossible(){
+  if(gardeOk||!PARTAGE.actif||!db)return true;
+  if(PT.etat==='ancienne')return !!PT.derniere&&PT.plusTard===PT.derniere.nom;
+  if(PT.etat==='ajour'&&PT.enCours.some(m=>PARTAGE.vus.indexOf(m.nom)<0))return false;
+  if(PT.etat==='autorisation'||!PT.etat)return false;
+  return nbModifs()>0||Date.now()-PT.t<60000;
+}
+async function avantModif(){
+  const vieux=!PT.etat||PT.etat==='autorisation'||(Date.now()-PT.t>=60000&&!nbModifs());
+  if(vieux||PT.etat==='inaccessible'){
+    toastDurable('Vérification de la dernière version…');await verifierVite(4000,true);fermerToastDurable();
+    if(PT.etat==='inaccessible'||PT.etat==='autorisation'){
+      toast('NAS inaccessible : version non vérifiée. Elle le sera à la sauvegarde.');
+      if(PT.etat==='autorisation'){PT.etat='inaccessible';majBandeauPartage();}
+      return true;}
+  }
+  if(PT.etat==='ancienne'&&PT.plusTard!==PT.derniere.nom){
+    const avait=nbModifs()>0,r=await proposerDerniere();
+    return r==='plustard'&&avait; // sans modification en cours : pas de modification sur une version dépassée
+  }
+  const m=PT.enCours.find(x=>PARTAGE.vus.indexOf(x.nom)<0);
+  if(m){
+    const ok=await dlgOpen({title:m.par+' a des modifications en cours',msg:m.par+' modifie les comptes depuis '+quandFr(m.le,new Date()).replace(/ à /,' ')+' et n’a pas encore sauvegardé.\n\n'+
+      'Si vous modifiez en même temps, le dernier qui sauvegarde devra ressaisir ses modifications. Le mieux : attendre sa sauvegarde, ou lui demander de la faire.',
+      buttons:[{t:'Modifier quand même',v:true},{t:'Attendre',v:false,p:true}]});
+    if(!ok)return false;
+    PARTAGE.vus.push(m.nom);garderPartage();
+  }
+  return true;
+}
+function garder(f){
+  const g=function(...a){
+    if(!gardeOccupee&&modifPossible())return f.apply(this,a);
+    a.forEach(x=>{if(x&&typeof x==='object'&&typeof x.stopPropagation==='function')x.stopPropagation();});
+    if(gardeOccupee)return Promise.resolve();
+    gardeOccupee=true;
+    return avantModif().finally(()=>{gardeOccupee=false;}).then(ok=>{if(!ok)return undefined;gardeOk=true;try{return f.apply(this,a);}finally{gardeOk=false;}});
+  };
+  g.brut=f;return g;
+}
+
+/* ---------- charger la dernière version du dossier ---------- */
+/* → 'charge', 'plustard' ou false (échec) */
+async function proposerDerniere(){
+  const d=PT.derniere;if(!d)return false;
+  const n=nbModifs(),de=auteur(d)?'de '+d.par:'la plus récente';
+  const liste=n?qy('SELECT action,detail FROM journal WHERE sauve=0 AND action NOT IN '+ACTIONS_AUTO+' ORDER BY id DESC LIMIT 5'):[];
+  const ok=await dlgOpen({title:n?'Deux versions différentes':'Version plus récente',
+    msg:phraseVersion(d)+(n?', et tu as '+txtModifs(n)+' ici.\n\nCharge la version '+de+' : l’app te proposera ensuite de reprendre tes modifications une à une. Ta version actuelle est gardée à part dans le dossier partagé.'
+      :'.\n\nCharge cette version avant de modifier quoi que ce soit : tes comptes seront à jour.'),
+    html:liste.length?'<ul class="pt-liste">'+liste.map(l=>'<li><b>'+esc(l.action)+'</b> '+esc(l.detail||'')+'</li>').join('')+(n>5?'<li>et '+(n-5)+' autre'+(n>6?'s':'')+'…</li>':'')+'</ul>':'',
+    buttons:[{t:n?'Plus tard':'Annuler',v:false},{t:'Charger la version '+de,v:true,p:true}]});
+  if(!ok){PT.plusTard=n?d.nom:null;return 'plustard';}
+  return await chargerDuDossier(d)?'charge':false;
+}
+function ouvrirBase(octets){const b=new SQL.Database(octets);b.exec('SELECT id FROM operation LIMIT 1');return b;}
+const metaDe=(b,k)=>{const r=b.exec("SELECT valeur FROM meta WHERE cle='"+k+"'");return r.length?r[0].values[0][0]:null;};
+function horodatage(d){return nomSauvegarde(d).slice(8,-7);}
+async function chargerDuDossier(d){
+  const libre=!gardeOccupee;gardeOccupee=true;
+  try{return await chargerVersion(d);}finally{if(libre)gardeOccupee=false;}
+}
+async function chargerVersion(d){
+  busy('Chargement de la version '+(auteur(d)?'de '+d.par:'la plus récente')+'…');await nextFrame();
+  let neuve=null,commune=null;
+  try{
+    const octets=await avecDelai(partageLire(d.nom),120000);
+    neuve=ouvrirBase(octets);
+    const moi=maVersion();let lignee=[];try{lignee=JSON.parse(metaDe(neuve,'sv_lignee')||'[]');}catch(e){}
+    const sien=metaDe(neuve,'sv_nom');if(sien&&sien!==d.nom)lignee.push(sien); // refaite par une ancienne version de l'app
+    // ma dernière sauvegarde n'est pas à l'origine de cette version : deux sauvegardes faites au même moment
+    const fourche=!!moi.nom&&lireNomSauvegarde(moi.nom)&&lireNomSauvegarde(moi.nom).n!=null&&lignee.length>0&&lignee.indexOf(moi.nom)<0;
+    let reprise=null,ecartee=null;
+    if(nbModifs()||fourche){
+      ecartee='ecartee_'+horodatage(new Date())+'_'+PARTAGE.nom+'.sqlite';
+      await partageEcrire(ecartee,db.export());
+      // la version commune : la dernière de mes versions qui est à l'origine de la nouvelle
+      const nom=fourche?maLignee().filter(x=>lignee.indexOf(x)>=0).pop():(PT.noms.map(lireNomSauvegarde).filter(Boolean).find(s=>estMaVersion(s,moi))||{}).nom;
+      try{if(nom)commune=ouvrirBase(await avecDelai(partageLire(nom),120000));}catch(e){}
+      if(commune)reprise={A:photoBase(db),B:photoBase(commune)};
+      else{ // version commune introuvable : le journal de ce qui a été fait depuis elle, à refaire à la main
+        const s=nom?lireNomSauvegarde(nom):null;
+        reprise={journal:qy('SELECT action,detail FROM journal WHERE (sauve=0 OR ts>?) AND action NOT IN '+ACTIONS_AUTO+' ORDER BY id',[fourche&&s?s.le:'9'])};
+        if(!reprise.journal.length)reprise.journal.push({action:'Comparaison impossible',detail:'Ta version d’avant est dans le dossier partagé : '+ecartee});
+      }
+    }
+    remplacerBase(octets);
+    if(sien!==d.nom){if(sien)noterLignee(sien);setMeta('sv_nom',d.nom);} // sauvegarde sans n°, ou fichier renommé
+    try{const n=genererRecurrences();if(n)touch('Échéances récurrentes',n+' opération(s) générée(s)');}catch(e){}
+    if(reprise){
+      const items=reprise.A?listeReprise(reprise.A,reprise.B,photoBase(db)):reprise.journal.map(j=>({k:'autre',titre:j.action,texte:j.detail||''}));
+      ajouterReprise(items,auteur(d),ecartee);
+    }
+    Object.assign(PT,{etat:'ajour',derniere:d,t:Date.now(),rappel:false,plusTard:null});
+    undoReset();await flushIDB();
+    await majMarqueur().catch(()=>{});
+    unbusy();render();majBandeauPartage();
+    toast('Version '+(auteur(d)?'de '+d.par:'la plus récente')+' chargée');
+    if(reprise&&REPRISE)ouvrirReprise();
+    return true;
+  }catch(e){unbusy();await dlgAlert('La version la plus récente n’a pas pu être chargée ('+((e&&e.message)||e)+').\n\nRien n’a changé ici. Vérifie la connexion au NAS (VPN) et réessaie.','Comptes partagés');return false;}
+  finally{if(neuve)neuve.close();if(commune)commune.close();}
+}
+
+/* ---------- avant et après une sauvegarde ---------- */
+/* → true : on peut sauvegarder. forcer : repartir exprès de la version affichée (Réglages) */
+async function avantSauvegarde(forcer){
+  for(;;){
+    await verifierVite(20000,true);
+    if(PT.etat==='ajour'||(PT.etat==='ancienne'&&forcer))return true;
+    if(PT.etat==='ancienne'){fermerToastDurable();await proposerDerniere();return false;}
+    fermerToastDurable();
+    const v=await dlgOpen({title:'NAS inaccessible',msg:'La sauvegarde partagée se fait sur le NAS, et il ne répond pas. Active ton VPN (ou le Wi-Fi de la maison), puis réessaie.\n\n'+
+      'Tes modifications sont gardées dans l’app en attendant.',
+      buttons:[{t:'Plus tard',v:false},{t:'Copie dans Téléchargements',v:'copie'},{t:'Réessayer',v:'encore',p:true}]});
+    if(v==='copie'){
+      try{await versTelechargements(nomSauvegarde(new Date()),db.export());toast('Copie de secours dans Téléchargements. Il reste à sauvegarder sur le NAS.');}
+      catch(e){dlgAlert('Échec de la copie : '+(e.message||e),'Erreur');}
+      return false;}
+    if(v!=='encore')return false;
+    toastDurable('Vérification…');
+  }
+}
+/* n° de la prochaine version : au-dessus de tout ce qui est dans le dossier */
+const prochainNumero=noms=>Math.max(0,+getMeta('rev',0),...noms.map(n=>(lireNomSauvegarde(n)||{}).n||0))+1;
+/* l'autre a-t-il sauvegardé pendant que j'écrivais ? Alors sa version gagne si elle passe après la mienne */
+async function sauvegardeDepassee(){
+  try{const noms=await avecDelai(partageLister(),20000);PT.noms=noms;const r=comparerVersions(noms,maVersion());
+    if(r.etat==='ancienne'){Object.assign(PT,{etat:'ancienne',derniere:r.derniere,t:Date.now()});majBandeauPartage();return true;}
+  }catch(e){}
+  return false;
+}
+function apresSauvegardePartagee(nom){
+  Object.assign(PT,{etat:'ajour',derniere:lireNomSauvegarde(nom),t:Date.now(),rappel:false,plusTard:null});
+  if(PT.noms.indexOf(nom)<0)PT.noms.push(nom);
+  PARTAGE.verifie=nowTS();garderPartage();
+  majMarqueur().catch(()=>{});majBandeauPartage();
+  const r=REPRISE?REPRISE.items.filter(i=>i.etat==='attente').length:0;
+  if(r)dlgAlert('Sauvegarde faite.\n\nIl reste '+pluriel(r,'modification')+' à ressaisir : elle'+(r>1?'s ne sont':' n’est')+' pas dans cette sauvegarde.','Comptes partagés');
+}
+
+/* ---------- réglages ---------- */
+async function basculerPartage(cb){
+  const voulu=cb.checked;cb.checked=PARTAGE.actif;
+  if(!voulu){
+    const ok=await dlgConfirm('L’app ne vérifiera plus si une version plus récente existe avant de modifier ou de sauvegarder.','Désactiver les comptes partagés','Désactiver',true);
+    if(!ok)return;
+    try{for(const n of PT.noms){const m=lireNomEnCours(n);if(m&&m.par===PARTAGE.nom)await avecDelai(partageRetirer(n),5000);}}catch(e){}
+    PARTAGE.actif=false;PT.etat=null;garderPartage();majBandeauPartage();renderReglages();return;
+  }
+  const nom=nomAppareil(document.getElementById('rg-partage-nom').value);
+  if(!nom){toast('Donne d’abord un nom à cet appareil');document.getElementById('rg-partage-nom').focus();return;}
+  if(!(await dossierSauvegarde())){await dlgAlert('Choisis d’abord le dossier partagé (celui du NAS) dans « Sauvegarde », juste au-dessus.','Comptes partagés');return;}
+  busy('Vérification du dossier…');PARTAGE.nom=nom;const e=await verifierVite(20000,true);unbusy();
+  if(e!=='ajour'&&e!=='ancienne'){PT.etat=null;majBandeauPartage();
+    await dlgAlert('Le dossier partagé ne répond pas ('+PT.erreur+').\n\nActive ton VPN ou le Wi-Fi de la maison, puis réessaie.','Comptes partagés');renderReglages();return;}
+  if(PT.noms.some(n=>(lireNomSauvegarde(n)||lireNomEnCours(n)||{}).par===nom)&&!await dlgConfirm('Il y a déjà des sauvegardes de « '+nom+' » dans ce dossier.\n\nSi c’est cet appareil, continue. Si c’est un autre, annule et choisis un autre nom : chaque appareil doit avoir le sien.','Comptes partagés','C’est cet appareil')){
+    PT.etat=null;majBandeauPartage();renderReglages();return;}
+  if(e==='ancienne'){
+    const d=PT.derniere,v=await dlgOpen({title:'Quelle version garder ?',msg:'Le dossier contient une sauvegarde faite '+quandFr(d.le,new Date())+(auteur(d)?' par '+d.par:'')+', différente des comptes de cet appareil.\n\n'+
+      'Tous les appareils doivent partir de la même version.',
+      buttons:[{t:'Annuler',v:false},{t:'Garder celle de cet appareil',v:'moi'},{t:'Charger celle du dossier',v:'dossier',p:true}]});
+    if(!v){PT.etat=null;renderReglages();return;}
+    PARTAGE.actif=true;garderPartage();
+    if(v==='dossier'){if(!await chargerDuDossier(d)){PARTAGE.actif=false;PT.etat=null;garderPartage();}}
+    else await sauvegarder(true);
+  }else{PARTAGE.actif=true;garderPartage();toast('Comptes partagés activés');}
+  majMarqueur().catch(()=>{});majBandeauPartage();renderReglages();
+}
+function renommerAppareil(el){
+  const nom=nomAppareil(el.value);el.value=nom||PARTAGE.nom;if(!nom||nom===PARTAGE.nom)return;
+  const anciens=PT.noms.filter(n=>{const m=lireNomEnCours(n);return m&&m.par===PARTAGE.nom;});
+  PARTAGE.nom=nom;garderPartage();
+  if(PARTAGE.actif)(async()=>{for(const n of anciens){await partageRetirer(n);PT.noms=PT.noms.filter(x=>x!==n);}await majMarqueur();})().catch(()=>{});
+  toast('Cet appareil s’appelle « '+nom+' »');renderReglages();
+}
+async function retirerEnCoursDe(nom){
+  const m=lireNomEnCours(nom);if(!m)return;
+  const ok=await dlgConfirm('Retirer l’avertissement « '+m.par+' a des modifications en cours » ?\n\nUtile si cet appareil ne sert plus. Ses modifications, elles, ne sont pas touchées.','Comptes partagés','Retirer');
+  if(!ok)return;
+  try{await avecDelai(partageRetirer(nom),20000);PT.noms=PT.noms.filter(x=>x!==nom);PT.enCours=PT.enCours.filter(x=>x.nom!==nom);}
+  catch(e){dlgAlert('Impossible de le retirer ('+(e.message||e)+').','Comptes partagés');}
+  majBandeauPartage();renderReglages();
+}
+async function repartirDici(){
+  const d=PT.derniere;if(!d)return;
+  const ok=await dlgConfirm('La version affichée sur cet appareil deviendra la dernière version pour tout le monde, à la place de celle '+(auteur(d)?'de '+d.par+' ':'')+'('+quandFr(d.le,new Date())+').\n\n'+
+    'Ce qui a été fait dans cette autre version n’y sera plus. Son fichier reste dans le dossier.','Repartir de la version affichée','Repartir d’ici',true);
+  if(ok){await sauvegarder(true);renderReglages();}
+}
+function renderReglagesPartage(){
+  const g=id=>document.getElementById(id),a=PARTAGE.actif;
+  g('rg-partage-on').checked=a;
+  if(document.activeElement!==g('rg-partage-nom'))g('rg-partage-nom').value=PARTAGE.nom;
+  g('rg-partage-resume').textContent=a?'Activés · '+PARTAGE.nom:'Désactivés';
+  g('rg-partage-suite').hidden=!a;
+  g('rg-partage-etat').textContent={ajour:'Tu as la dernière version.',ancienne:PT.derniere?phraseVersion(PT.derniere)+'.':'',inaccessible:'NAS inaccessible.',autorisation:'Chrome doit autoriser l’accès au dossier.'}[PT.etat]||'';
+  g('rg-partage-verifie').textContent=PARTAGE.verifie?'Dernière vérification : '+quandFr(PARTAGE.verifie,new Date())+'.':'';
+  g('rg-partage-repartir').hidden=PT.etat!=='ancienne';
+  g('rg-partage-encours').innerHTML=a?PT.enCours.map(m=>'<div class="rg-encours"><span>'+esc(m.par)+' a des modifications en cours depuis '+quandFr(m.le,new Date()).replace(/ à /,' ')+'.</span><button onclick="retirerEnCoursDe('+esc(JSON.stringify(m.nom))+')">Retirer</button></div>').join(''):'';
+}
+
+/* ============================================================
+   « À ressaisir » : mes modifications, à reprendre une à une sur la version de l'autre
+   ------------------------------------------------------------
+   Trouvées en comparant trois bases : A (la mienne), B (la version commune, d'avant), T (celle de l'autre, chargée).
+   ============================================================ */
+function lignesSql(b,sql){let st;try{st=b.prepare(sql);}catch(e){return [];}const o=[];while(st.step())o.push(st.getAsObject());st.free();return o;}
+function photoBase(b){
+  const par=t=>new Map(lignesSql(b,'SELECT * FROM '+t).map(r=>[r.id,r]));
+  const p={compte:par('compte'),categorie:par('categorie'),tiers:par('tiers'),recurrence:par('recurrence'),ops:par('operation')};
+  p.ops.forEach(o=>{o.vent=[];});
+  lignesSql(b,'SELECT operation_id o,categorie_id c,montant m FROM ventilation ORDER BY id').forEach(v=>{const o=p.ops.get(v.o);if(o)o.vent.push({c:v.c,m:v.m});});
+  p.chemin=id=>{const l=[];for(let c=p.categorie.get(id),g=0;c&&g<6;c=p.categorie.get(c.parent_id),g++)l.unshift(c.libelle);return l.join(' : ');};
+  return p;
+}
+const etatOp=o=>o.previsionnel&&o.statut!=='annule'?'previsionnel':o.statut;
+const memeOp=(x,y)=>!!x&&!!y&&(x.date_creation||'')===(y.date_creation||''); // un id libéré peut resservir
+const echeanceIntacte=o=>!!o.recurrence_id&&!o.date_modification&&o.statut==='non_pointe'; // créée toute seule, jamais touchée
+const estVirement=o=>o.type==='virement'||isVirCat(o.cat_path);
+const joursEntre=(a,b)=>Math.abs(secondes(a+' 12:00:00')-secondes(b+' 12:00:00'))/86400;
+const DOUBLON_JOURS=3;
+const RANG={previsionnel:0,non_pointe:1,pointe:2,rapproche:3}; // l'autre a pointé, j'ai rapproché : on garde le plus avancé
+/* une opération en clair, indépendante des identifiants de sa base */
+function decrireOp(o,p){
+  const mir=o.miroir_id?p.ops.get(o.miroir_id):null,c=p.compte.get(o.compte_id),c2=mir?p.compte.get(mir.compte_id):null;
+  return {compte:o.compte_id,compteNom:c?c.nom:'',date:o.date_operation,montant:o.montant,dest:(p.tiers.get(o.tiers_id)||{}).nom||'',num:o.numero||'',comm:o.commentaire||'',
+    cat:o.vent.length===1?p.chemin(o.vent[0].c):(o.cat_path||''),vent:o.vent.length>1?o.vent.map(v=>({cat:p.chemin(v.c),m:v.m})):null,
+    prev:o.previsionnel?1:0,st:o.statut,vir:estVirement(o)&&mir?{compte:mir.compte_id,nom:c2?c2.nom:'',st:mir.statut}:null};
+}
+/* champs changés de o1 (base p1) à o2 (base p2) ; un tiers ou une catégorie renommés ou fusionnés ne comptent pas ici */
+function champsChanges(o1,p1,o2,p2){
+  const out=[],f=(k,a,b)=>{if((a==null?'':a)!==(b==null?'':b))out.push(k);};
+  f('compte',o1.compte_id,o2.compte_id);f('date',o1.date_operation,o2.date_operation);f('montant',o1.montant,o2.montant);
+  if(o1.tiers_id!==o2.tiers_id&&(o1.tiers_id==null||p2.tiers.has(o1.tiers_id)))out.push('dest');
+  f('num',o1.numero||'',o2.numero||'');f('comm',o1.commentaire||'',o2.commentaire||'');
+  const v=o=>o.vent.length===1?String(o.vent[0].c):o.vent.map(x=>x.c+'='+x.m).sort().join('|');
+  if(v(o1)!==v(o2)&&o1.vent.every(x=>p2.categorie.has(x.c)))out.push('cat');
+  return out;
+}
+const memeValeur=(k,a,b)=>k==='cat'?a.cat===b.cat&&JSON.stringify(a.vent)===JSON.stringify(b.vent):a[k]===b[k];
+function listeReprise(A,B,T){
+  const ajouts=[],modifs=[],suppr=[],restaur=[],statuts=[],autres=[],prises=new Set();
+  const B_=o=>{const b=B.ops.get(o.id);return memeOp(b,o)?b:null;};
+  const T_=b=>{const t=T.ops.get(b.id);return memeOp(t,b)?t:null;};
+  // virement : une seule fiche pour les deux opérations, celle qui sort
+  const doublure=(o,p,aussi)=>{const m=o.miroir_id&&o.montant>0?p.ops.get(o.miroir_id):null;return !!m&&m.montant<0&&aussi(m);};
+  const proche=(o,ok)=>{let r=null;T.ops.forEach(t=>{if(t.supprime||prises.has(t.id)||t.statut==='annule'||!ok(t))return;const j=joursEntre(t.date_operation,o.date_operation);
+    if(j<=DOUBLON_JOURS&&(!r||j<r.j))r={t,j};});return r&&r.t;};
+  const nouvelle=t=>!memeOp(B.ops.get(t.id),t); // ajoutée par l'autre depuis la version commune
+  const statut=(t,o)=>{if(etatOp(t)!==etatOp(o)&&!t.supprime)statuts.push({id:t.id,de:etatOp(t),a:etatOp(o),montant:o.montant,dest:decrireOp(t,T).dest,date:t.date_operation});};
+  const modifier=(t,p0,o0,o,touche)=>{
+    const avant=decrireOp(t,T),apres=decrireOp(o,A);
+    // sans version commune (p0 = T), les identifiants de tiers et de catégories ne se comparent pas : on compare les noms
+    const champs=(p0===T?Object.keys(NOMS_CHAMPS):champsChanges(o0,p0,o,A)).filter(k=>k==='compte'&&p0===T?avant.compteNom!==apres.compteNom:!memeValeur(k,avant,apres));
+    if(champs.length)modifs.push({k:'modif',id:t.id,avant,apres,champs,touche});
+  };
+  A.ops.forEach(o=>{
+    const b=B_(o);
+    if(!b){
+      // déjà dans la version chargée (ma sauvegarde y était arrivée malgré une erreur de connexion)
+      // (créées à la même seconde sur les deux appareils, deux opérations différentes ont le même n° : il faut un autre point commun)
+      const deja=o.date_creation&&T.ops.get(o.id),nomT=(x,p)=>(p.tiers.get(x.tiers_id)||{}).nom;
+      if(deja&&memeOp(deja,o)&&deja.compte_id===o.compte_id&&(deja.montant===o.montant||(!!nomT(o,A)&&nomT(o,A)===nomT(deja,T)))){
+        if(o.supprime){if(!deja.supprime&&!doublure(o,A,m=>!!m.supprime))suppr.push({k:'suppr',id:o.id,avant:decrireOp(deja,T),touche:null});}
+        else if(!deja.supprime){if(!doublure(o,A,()=>true))modifier(deja,T,deja,o,null);if(RANG[etatOp(o)]>RANG[etatOp(deja)])statut(deja,o);}
+        return;
+      }
+      // une échéance créée toute seule puis touchée : l'autre a la même
+      const jum=o.recurrence_id?proche(o,t=>t.recurrence_id===o.recurrence_id&&!memeOp(A.ops.get(t.id),t)):null;
+      if(echeanceIntacte(o)){if(!jum||!o.supprime)return;}
+      if(jum&&echeanceIntacte(jum)){
+        prises.add(jum.id);
+        if(o.supprime){if(!doublure(o,A,m=>!!m.supprime))suppr.push({k:'suppr',id:jum.id,avant:decrireOp(jum,T),touche:null});return;}
+        if(!doublure(o,A,()=>true))modifier(jum,T,jum,o,null);
+        statut(jum,o);return;
+      }
+      if(o.supprime||doublure(o,A,m=>!B_(m)))return;
+      const d=decrireOp(o,A),dbl=proche(o,t=>nouvelle(t)&&t.compte_id===o.compte_id&&t.montant===o.montant);
+      if(dbl)prises.add(dbl.id);
+      ajouts.push({k:'ajout',op:d,doublon:dbl?Object.assign({id:dbl.id},decrireOp(dbl,T)):null});
+      return;
+    }
+    const t=T_(b),touche=!t?'absente':t.supprime&&!b.supprime?'supprimee':champsChanges(b,B,t,T).length?'modifiee':null;
+    if(!b.supprime&&o.supprime){
+      if(t&&!t.supprime&&!doublure(o,A,m=>!!m.supprime))suppr.push({k:'suppr',id:b.id,avant:decrireOp(t,T),touche});
+      return;}
+    if(b.supprime&&!o.supprime){if(t&&t.supprime&&!doublure(o,A,m=>!m.supprime))restaur.push({k:'restaur',id:b.id,avant:decrireOp(t,T),touche:null});return;}
+    if(o.supprime)return;
+    if(champsChanges(b,B,o,A).length&&!doublure(o,A,m=>{const mb=B_(m);return !!mb&&champsChanges(mb,B,m,A).length>0;})){
+      if(t)modifier(t,B,b,o,touche);
+      else modifs.push({k:'modif',id:null,avant:decrireOp(b,B),apres:decrireOp(o,A),champs:champsChanges(b,B,o,A),touche});
+    }
+    if(t&&etatOp(b)!==etatOp(o)&&(etatOp(t)===etatOp(b)||RANG[etatOp(o)]>RANG[etatOp(t)]))statut(t,o);
+  });
+  let videes=0;
+  B.ops.forEach(b=>{if(memeOp(A.ops.get(b.id),b))return;
+    if(b.supprime){videes++;return;}
+    if(echeanceIntacte(b))return;
+    const t=T_(b);if(t&&!t.supprime)suppr.push({k:'suppr',id:b.id,avant:decrireOp(t,T),touche:champsChanges(b,B,t,T).length?'modifiee':null});});
+  if(videes)autres.push({k:'autre',titre:'Corbeille vidée',texte:pluriel(videes,'opération')});
+  // le reste est seulement décrit : à refaire à la main
+  const utiles=new Set();A.ops.forEach(o=>o.vent.forEach(v=>{for(let c=A.categorie.get(v.c),g=0;c&&g<6;c=A.categorie.get(c.parent_id),g++)utiles.add(c.id);}));
+  [['compte','Compte',['nom','type','numero','solde_initial','actif'],r=>r.nom],['categorie','Catégorie',['libelle','parent_id'],(r,p)=>p.chemin(r.id)],
+   ['tiers','Tiers',['nom'],r=>r.nom],
+   ['recurrence','Échéance',['compte_id','montant','tiers','cat_path','commentaire','frequence','intervalle','jour','date_debut','date_fin','actif','ventil','compte_cible'],r=>(r.tiers||r.cat_path||'')+' · '+eur(r.montant)]
+  ].forEach(([tb,mot,ch,lib])=>{
+    const fem=mot==='Catégorie'||mot==='Échéance'?'e':'',noms=new Set([...T[tb].values()].map(r=>lib(r,T)));
+    A[tb].forEach((r,id)=>{const b=B[tb].get(id);
+      if(!b){if(tb==='tiers'||(tb==='categorie'&&utiles.has(id))||noms.has(lib(r,A)))return;autres.push({k:'autre',titre:mot+' ajouté'+fem,texte:lib(r,A)});return;}
+      const d=ch.filter(c=>(b[c]==null?'':b[c])!==(r[c]==null?'':r[c]));if(!d.length)return;
+      const t=T[tb].get(id);if(t&&d.every(c=>(t[c]==null?'':t[c])===(r[c]==null?'':r[c])))return; // l'autre a fait pareil
+      const a=lib(b,B),n=lib(r,A);
+      autres.push({k:'autre',titre:mot+(d.indexOf('actif')>=0?(r.actif?' réactivé':' suspendu')+fem:' modifié'+fem),texte:a===n?n:a+' → '+n});});
+    B[tb].forEach((r,id)=>{if(!A[tb].has(id)&&T[tb].has(id))autres.push({k:'autre',titre:mot+' supprimé'+fem+(tb==='tiers'||tb==='categorie'?' ou fusionné'+fem:''),texte:lib(r,B)});});
+  });
+  const parDate=(a,b)=>(a.op||a.avant).date.localeCompare((b.op||b.avant).date);
+  return [...ajouts.sort(parDate),...modifs.sort(parDate),...suppr.sort(parDate),...restaur,...(statuts.length?[{k:'statuts',ops:statuts}]:[]),...autres];
+}
+
+/* ---------- la liste, gardée sur l'appareil ---------- */
+let REPRISE=null; // {par, le, items:[{…, etat:'attente'|'fait'|'ignore', passe}]}
+function chargerReprise(){try{const r=JSON.parse(localStorage.getItem('mc.reprise')||'null');REPRISE=r&&Array.isArray(r.items)&&r.items.some(i=>i.etat==='attente')?r:null;}catch(e){REPRISE=null;}}
+function garderReprise(){
+  if(REPRISE&&!REPRISE.items.some(i=>i.etat==='attente')&&state.reprise==null&&document.getElementById('ov-reprise').hidden)REPRISE=null; // tout traité : la liste se vide à la fermeture
+  try{if(REPRISE)localStorage.setItem('mc.reprise',JSON.stringify(REPRISE));else localStorage.removeItem('mc.reprise');}
+  catch(e){dlgAlert('La liste « À ressaisir » est trop longue pour être gardée si tu fermes l’app : termine-la maintenant.\n\nTa version complète est aussi dans le dossier partagé.','À ressaisir');}
+  majBandeauPartage();
+}
+function ajouterReprise(items,par,ecartee){
+  if(!items.length)return;
+  const reste=REPRISE?REPRISE.items.filter(i=>i.etat==='attente'):[];
+  REPRISE={par,le:nowTS(),ecartee,items:reste.concat(items.map(i=>Object.assign(i,{etat:'attente'})))};garderReprise();
+}
+const NOMS_CHAMPS={compte:'Compte',date:'Date',montant:'Montant',dest:'Destinataire',num:'N°',comm:'Commentaire',cat:'Catégorie'};
+const libCat=d=>d.vent?'répartie : '+d.vent.map(v=>v.cat+' '+eur(Math.abs(v.m))).join(', '):d.cat||'Divers';
+const valeurChamp=(k,d)=>k==='date'?isoToFr(d.date):k==='montant'?eur(d.montant):k==='cat'?libCat(d):k==='compte'?d.compteNom:(d[k]||'(vide)');
+/* {titre, lignes, action, avertir} pour l'affichage */
+function texteReprise(i){
+  const qui=(REPRISE&&REPRISE.par)||'L’autre',op=d=>(d.dest||'(sans destinataire)')+', '+eur(d.montant);
+  const touche={absente:'Cette opération n’existe plus dans la nouvelle version.',supprimee:qui+' a supprimé cette opération.',modifiee:qui+' a aussi modifié cette opération : compare avant d’enregistrer.'}[i.touche];
+  if(i.k==='ajout')return {genre:i.op.vir?'Virement ajouté':'Opération ajoutée',titre:op(i.op),lignes:[isoToFr(i.op.date)+' · '+libCat(i.op),i.op.compteNom+(i.op.vir?' → '+i.op.vir.nom:'')].concat(i.op.comm?[i.op.comm]:[]),action:'Reprendre',
+    avertir:i.doublon?'Déjà saisie par '+qui+' ? '+(i.doublon.dest||'(sans destinataire)')+', '+eur(i.doublon.montant)+', le '+isoToFr(i.doublon.date)+'.':''};
+  if(i.k==='modif')return {genre:'Opération modifiée',titre:op(i.avant)+', '+isoToFr(i.avant.date),lignes:i.champs.map(k=>NOMS_CHAMPS[k]+' : '+valeurChamp(k,i.avant)+' → '+valeurChamp(k,i.apres)),
+    action:i.id==null||i.touche==='supprimee'?null:i.touche?'Ouvrir':'Reprendre',avertir:touche||''};
+  if(i.k==='suppr')return {genre:'Opération supprimée',titre:op(i.avant)+', '+isoToFr(i.avant.date),lignes:[i.avant.compteNom],action:'Supprimer',avertir:touche||''};
+  if(i.k==='restaur')return {genre:'Opération restaurée de la corbeille',titre:op(i.avant)+', '+isoToFr(i.avant.date),lignes:[i.avant.compteNom],action:'Restaurer',avertir:''};
+  if(i.k==='statuts'){const n=i.ops.length;return {genre:n>1?'Statuts changés':'Statut changé',titre:pluriel(n,'opération'),
+    lignes:i.ops.slice(0,6).map(s=>(s.dest||'(sans destinataire)')+', '+eur(s.montant)+' : '+META[s.a].label.toLowerCase()).concat(n>6?['et '+(n-6)+' autre'+(n>7?'s':'')+'…']:[]),action:'Appliquer',avertir:''};}
+  return {genre:i.titre,titre:i.texte||i.titre,lignes:['À refaire à la main.'],action:null,avertir:''};
+}
+function ouvrirReprise(){if(!REPRISE)return;document.getElementById('ov-reprise').hidden=false;renderReprise();document.querySelector('#ov-reprise .rp-corps').scrollTop=0;}
+function fermerReprise(){document.getElementById('ov-reprise').hidden=true;garderReprise();render();}
+function renderReprise(){
+  const el=document.getElementById('ov-reprise');if(!REPRISE||el.hidden)return;
+  const L=REPRISE.items,att=L.filter(i=>i.etat==='attente').sort((a,b)=>(a.passe||0)-(b.passe||0)),faits=L.filter(i=>i.etat!=='attente'),n=L.length,cour=att[0];
+  const no=i=>L.indexOf(i),bt=(t,a,cl)=>'<button'+(cl?' class="'+cl+'"':'')+' onclick="'+a+'">'+t+'</button>';
+  let h='<p class="rp-intro">'+(cour?'Ces modifications étaient dans ta version et pas dans celle '+(REPRISE.par?'de '+esc(REPRISE.par):'que tu as chargée')+'. Reprends celles qui sont encore utiles.':'Tout est traité. Pense à sauvegarder.')+'</p>';
+  if(cour){
+    const t=texteReprise(cour),i=no(cour);
+    h+='<div class="rp-carte"><small>Modification '+(faits.length+1)+' sur '+n+' · '+esc(t.genre)+'</small><b>'+esc(t.titre)+'</b>'+t.lignes.map(l=>'<span>'+esc(l)+'</span>').join('')+
+      (t.avertir?'<p class="rp-avertir">'+esc(t.avertir)+'</p>':'')+
+      '<div class="rp-btns">'+(t.action?bt(t.action,'reprendre('+i+')','primary'):bt('C’est refait','marquerReprise('+i+",'fait')",'primary'))+bt('Ignorer','marquerReprise('+i+",'ignore')")+(att.length>1?bt('Plus tard','passerReprise('+i+')'):'')+'</div></div>';
+  }
+  const ligne=(i,act)=>{const t=texteReprise(i);return '<div class="rp-ligne'+(i.etat==='attente'?'':' traite')+'"><span><small>'+esc(t.genre)+(i.etat==='fait'?' · fait':i.etat==='ignore'?' · ignorée':'')+'</small>'+esc(t.titre)+'</span>'+act+'</div>';};
+  if(att.length>1)h+='<h3 class="ma-h">Ensuite</h3>'+att.slice(1).map(i=>ligne(i,bt('Voir','choisirReprise('+no(i)+')'))).join('');
+  if(faits.length)h+='<h3 class="ma-h">Déjà traitées</h3>'+faits.map(i=>ligne(i,i.etat==='ignore'?bt('Remettre','marquerReprise('+no(i)+",'attente')"):'')).join('');
+  el.querySelector('.rp-corps').innerHTML=h;
+  document.getElementById('rp-fermer').textContent=cour?'Continuer plus tard':'Terminé';
+}
+function marquerReprise(i,etat){if(!REPRISE||!REPRISE.items[i])return;REPRISE.items[i].etat=etat;delete REPRISE.items[i].passe;
+  garderReprise();renderReprise();}
+function passerReprise(i){REPRISE.items[i].passe=Date.now();renderReprise();document.querySelector('#ov-reprise .rp-corps').scrollTop=0;}
+function choisirReprise(i){REPRISE.items[i].passe=-Date.now();renderReprise();document.querySelector('#ov-reprise .rp-corps').scrollTop=0;}
+/* le compte de la description, dans la base actuelle */
+const compteDe=(id,nom)=>scal('SELECT id FROM compte WHERE id=? AND nom=?',[id,nom])||scal('SELECT id FROM compte WHERE nom=?',[nom]);
+async function reprendre(n){
+  const i=REPRISE&&REPRISE.items[n];if(!i)return;
+  if(!modifPossible()&&!await avantModif())return;
+  if(!REPRISE||REPRISE.items[n]!==i)return; // une autre version vient d'être chargée
+  const existe=id=>qy('SELECT compte_id,supprime FROM operation WHERE id=?',[id])[0];
+  if(i.k==='ajout'){
+    const c=compteDe(i.op.compte,i.op.compteNom);
+    if(!c){dlgAlert('Le compte « '+i.op.compteNom+' » n’existe pas dans cette version. Crée-le d’abord, ou ignore cette modification.','À ressaisir');return;}
+    state.acc=+c;cacherReprise();openModal.brut(null);state.reprise=n;
+    remplirFormulaire(i.op,['type','dest','date','montant','num','comm','cat','prev']);
+    document.getElementById('modal-title').textContent='À ressaisir : vérifie, puis Enregistrer';return;}
+  if(i.k==='statuts'){
+    let k=0;i.ops.forEach(s=>{const o=qy('SELECT statut,previsionnel,montant,supprime FROM operation WHERE id=?',[s.id])[0];
+      if(!o||o.supprime||etatOp(o)!==s.de||(s.a==='rapproche'&&o.montant!==s.montant))return;
+      run('UPDATE operation SET statut=?,previsionnel=?,date_modification=? WHERE id=?',[s.a==='previsionnel'?'non_pointe':s.a,s.a==='previsionnel'?1:0,nowTS(),s.id]);k++;});
+    if(k)touch('Statuts repris',pluriel(k,'opération'));
+    toast(k===i.ops.length?'Statuts appliqués':pluriel(k,'statut')+' appliqué'+(k>1?'s':'')+' sur '+i.ops.length);marquerReprise(n,'fait');return;}
+  const o=existe(i.id);
+  if(!o||(o.supprime&&i.k!=='restaur')){dlgAlert('Cette opération n’existe plus dans la version actuelle.','À ressaisir');return;}
+  state.acc=o.compte_id;
+  if(i.k==='restaur'){restaurer.brut(i.id);marquerReprise(n,'fait');return;}
+  if(i.k==='suppr'){state.editing=i.id;await deleteOp();state.editing=null;const s=existe(i.id);if(!s||s.supprime)marquerReprise(n,'fait');return;}
+  cacherReprise();openModal.brut(i.id);state.reprise=n;
+  if(!i.touche){remplirFormulaire(i.apres,i.champs);document.getElementById('modal-title').textContent='À ressaisir : vérifie, puis Enregistrer';}
+}
+function cacherReprise(){document.getElementById('ov-reprise').hidden=true;}
+/* le formulaire s'est fermé (enregistré ou non) : retour à la liste */
+function retourReprise(){state.reprise=null;setTimeout(ouvrirReprise,0);}
+/* l'opération reprise vient d'être enregistrée : la marquer, et lui rendre son statut (pointée, rapprochée) */
+function repriseEnregistree(id){
+  const n=state.reprise,i=n!=null&&REPRISE&&REPRISE.items[n];if(!i)return;
+  if(i.k==='ajout'){
+    const o=qy('SELECT montant,previsionnel,miroir_id FROM operation WHERE id=?',[id])[0],bon=s=>s==='pointe'||s==='rapproche';
+    if(o&&!o.previsionnel&&o.montant===i.op.montant){
+      if(bon(i.op.st))run('UPDATE operation SET statut=? WHERE id=?',[i.op.st,id]);
+      if(o.miroir_id&&i.op.vir&&bon(i.op.vir.st))run('UPDATE operation SET statut=? WHERE id=?',[i.op.vir.st,o.miroir_id]);}
+  }
+  i.etat='fait';garderReprise();
+}
+/* remplit le formulaire ouvert avec les champs voulus d'une description (decrireOp) */
+function remplirFormulaire(d,champs){
+  const a=k=>champs.indexOf(k)>=0,val=(id,v)=>{document.getElementById(id).value=v;};
+  if(a('type')||(a('montant')&&!d.vir))setType(d.vir?'virement':d.montant>0?'credit':'debit');
+  if(d.vir&&(a('type')||a('compte'))){const c=compteDe(d.vir.compte,d.vir.nom);if(c)val('i-vircompte',c);}
+  if(a('dest'))val('i-dest',d.dest);
+  if(a('date'))val('i-date',isoToShort(d.date));
+  if(a('montant')&&!document.getElementById('i-montant').readOnly)val('i-montant',fmt.format(Math.abs(d.montant)/100));
+  if(a('num'))val('i-num',d.num);
+  if(a('comm'))val('i-comm',d.comm);
+  if(a('prev'))document.getElementById('i-prev').checked=!!d.prev;
+  if(a('cat')){
+    const v=document.getElementById('i-vent'),rep=!!d.vent;v.checked=rep;
+    document.getElementById('cat-simple').style.display=rep?'none':'';document.getElementById('vent-box').style.display=rep?'':'none';
+    if(rep){const s=d.montant<0?-1:1;state.vent=d.vent.map(l=>({cat:l.cat,m:(l.m===0||Math.sign(l.m)===s?'':'-')+fmt.format(Math.abs(l.m)/100)}));
+      document.getElementById('dlfull').innerHTML=catCheminsComplets().map(x=>'<option value="'+esc(x)+'">').join('');}
+    else{state.vent=null;setCatFields(d.cat);}
+  }
+  majSousCats();if(state.vent)ventRender();
+}
+/* tout ce qui commence une modification passe par avantModif() (comptes partagés) */
+['openModal','modifierDepuisFiche','dupliquerDepuisFiche','corbeilleDepuisFiche','togglePointe','ouvrirRapprochement','restaurer','supprDef','viderCorbeille',
+ 'editCompte','supprimerCompte','ajouterCompte','modifierTiers','modifierCategorie','supprCategorie','editRec','toggleRec','supprRec','relAppliquer','pointerAmex','runImport','annulerDerniere']
+  .forEach(n=>{globalThis[n]=garder(globalThis[n]);});
 
 /* ============================================================
    Import QIF
@@ -5089,8 +5751,9 @@ document.addEventListener('keydown',e=>{
   // Alt+flèches : se déplacer entre les sections (s'adapte aux sections ajoutées, ex. relevé)
   if(e.altKey&&(e.key==='ArrowLeft'||e.key==='ArrowRight'||e.key==='ArrowUp'||e.key==='ArrowDown')){e.preventDefault();if(!dlgOuvert)changerSection((e.key==='ArrowLeft'||e.key==='ArrowUp')?-1:1);return;}
   if(dlgOuvert)return;
-  const modal=document.getElementById('overlay').classList.contains('show');
+  const modal=document.getElementById('overlay').classList.contains('show'),rep=!document.getElementById('ov-reprise').hidden;
   if(e.key==='Escape'&&modal){closeModal();return;}
+  if(rep&&!modal){if(e.key==='Escape')fermerReprise();return;}
   if(modal)return;
   const tag=(document.activeElement&&document.activeElement.tagName)||'';
   const dansChamp=(tag==='INPUT'||tag==='SELECT'||tag==='TEXTAREA');
