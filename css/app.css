@@ -369,10 +369,9 @@
   .mf-actions button{min-height:50px;justify-content:center;border-radius:14px;font-weight:600;font-size:.95rem}
   /* Analyse sur téléphone : mois ‹ ›, Dépenses / Revenus / Évolution, anneau, comparaison avec un mois au choix,
      détail d'une catégorie (6 derniers mois, sous-catégories, opérations) */
-  .m-analyse,.m-gr-seg{display:none}
+  .m-analyse{display:none}
   body.mobile #v-analyse>:not(#m-analyse){display:none}
   body.mobile .m-analyse{display:block}
-  body.mobile .m-gr-seg{display:block;margin-bottom:12px}
   .ma-mois{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
   /* « Ce mois-ci » / « Cette année » : retour à la période en cours */
   .m-maintenant-l{display:flex;justify-content:center;margin:-2px 0 12px}
@@ -428,6 +427,23 @@
   .ma-barres .actuel span{background:var(--st-prev)}
   .ma-barres small{font-size:.7rem;color:var(--ink-2)}
   /* Évolution (téléphone) : courbe du solde, ce compte ou patrimoine, barres par mois */
+  .ma-net{text-align:center;margin:20px 0 14px}
+  .ma-net b{display:inline-block;font-size:2.1rem;line-height:1.15;letter-spacing:-.02em;white-space:nowrap}
+  .ma-net small{display:block;font-size:.85rem;color:var(--ink-2);margin-top:2px}
+  .ma-rd{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:8px 10px;align-items:center;font-size:.88rem;margin:0 2px 14px}
+  .ma-rd>div{display:contents}
+  .ma-rd .mr-fond{height:12px;border-radius:6px;background:var(--line);overflow:hidden}
+  .ma-rd i{display:block;height:100%;border-radius:6px}
+  .ma-rd .rev{background:var(--credit)}.ma-rd .dep{background:var(--debit)}
+  .ma-rd b{text-align:right;white-space:nowrap}
+  .ma-deux{display:flex;flex-direction:column;align-items:flex-end;gap:2px;white-space:nowrap}
+  .ma-ligne small .num{font-size:inherit}
+  .mb-deux{display:flex;align-items:flex-end;justify-content:center;gap:2px;width:100%}
+  .ma-barres-net span{flex:1;opacity:.45}
+  .ma-barres-net button>div>span:first-child{background:var(--credit)}.ma-barres-net button>div>span:last-child{background:var(--debit)}
+  .ma-barres-net .actuel span{opacity:1}
+  .ma-barres-net .actuel small{color:var(--ink);font-weight:700}
+  .ev-titre{margin:0 0 12px;font-size:1.25rem}
   .ev-outils{display:flex;align-items:center;gap:8px;margin:4px 0 14px}
   .ev-portee{display:flex;background:var(--line);border-radius:20px;padding:3px}
   .ev-portee button{min-height:36px;border:0;border-radius:17px;background:transparent;padding:0 14px;font-size:.85rem;color:var(--ink-2)}

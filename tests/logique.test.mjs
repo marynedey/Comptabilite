@@ -251,6 +251,24 @@ test('analyse (téléphone) : périodes, comparaison, regroupement par catégori
   assert.equal(app.totalAnalyse(L, 'credit', false, []), 200000);
 });
 
+test('analyse « Net » : reçu moins dépensé, par catégorie avec les deux montants quand il y a les deux', () => {
+  const L = [
+    { m: 100000, cat: 'Revenus : Salaire', vir: false, ti: 'Employeur' },
+    { m: -15000, cat: 'Santé : Médecin', vir: false, ti: 'Médecin' },
+    { m: 10000, cat: 'Santé : Remboursement', vir: false, ti: 'Sécu' },
+    { m: -15000, cat: 'Alimentation', vir: false, ti: 'Super' },
+    { m: -50000, cat: 'Virement', vir: true, ti: 'Livret A' },
+  ];
+  const g = (vir, ch) => js(app.regrouperAnalyse(L, 'net', vir, ch)).map(x => [x.nom, x.rev, x.dep, x.total, x.n]);
+  assert.equal(app.totalAnalyse(L, 'net', false, []), 80000);
+  assert.equal(app.totalAnalyse(L, 'net', true, []), 30000);           // virements compris : ce qui a bougé sur le compte
+  // rangé par ce qui a bougé : Santé (250 €) avant Alimentation (150 €), même si sa différence est plus petite
+  assert.deepEqual(g(false, []), [['Revenus', 100000, 0, 100000, 1], ['Santé', 10000, 15000, -5000, 2], ['Alimentation', 0, 15000, -15000, 1]]);
+  assert.deepEqual(g(false, ['Santé']), [['Médecin', 0, 15000, -15000, 1], ['Remboursement', 10000, 0, 10000, 1]]);
+  assert.deepEqual(g(true, []).map(x => x[0]), ['Revenus', 'Virements', 'Santé', 'Alimentation']);
+  assert.equal(js(app.lignesSens(L, 'net', false, ['Santé'])).length, 2);
+});
+
 test('évolution : solde réel à chaque fin de mois (sans prévisionnel ni annulées), du mois qui précède au jour même', () => {
   app.run("INSERT INTO compte(nom,type,solde_initial) VALUES('Évolution','courant',50000)");
   const c = app.scal("SELECT id FROM compte WHERE nom='Évolution'");

@@ -2,7 +2,7 @@
    Mes comptes — moteur SQLite intégré (sql.js) + IndexedDB
    ============================================================ */
 const APP_VERSION=1;
-const VERSION = '2.23.1'; // = version du service worker (sw.js) ; changer avec « npm run nouvelle-version »
+const VERSION = '2.24.0'; // = version du service worker (sw.js) ; changer avec « npm run nouvelle-version »
 const APP_BUILD='v'+VERSION;
 const IDB='mescomptes',STORE='db',KEY='main';
 const PAGE_SIZE=100;
@@ -436,7 +436,7 @@ let anGroups=[];
 const estTelephone=()=>enAppli()||(typeof matchMedia==='function'&&matchMedia('(pointer: coarse)').matches
   &&!matchMedia('(any-pointer: fine)').matches);
 /* onglet du bas allumé pour chaque écran : ce qui n'a pas d'onglet passe par « Plus » */
-function ongletDeVue(v){return {registre:'registre',analyse:'analyse',graphiques:'analyse',recurrences:'recurrences'}[v]||'plus';}
+function ongletDeVue(v){return {registre:'registre',analyse:'analyse',recurrences:'recurrences'}[v]||'plus';}
 const TITRES_MOBILE={recurrences:'Échéances',plus:'Plus',guide:'Guide',tiers:'Tiers',categories:'Catégories',corbeille:'Corbeille',reglages:'Réglages',releve:'Relevé en cours'};
 function ongletMobile(o){fermerListeComptes();setView(o);}
 function majMobile(){
@@ -444,7 +444,7 @@ function majMobile(){
   const o=ongletDeVue(state.view);
   document.querySelectorAll('#m-onglets button').forEach(b=>{b.classList.toggle('on',b.dataset.o===o);
     if(b.dataset.o===o)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');});
-  const avecCompte=['registre','analyse','graphiques'].indexOf(state.view)>=0; // écrans qui dépendent du compte choisi
+  const avecCompte=['registre','analyse','evolution','graphiques'].indexOf(state.view)>=0; // écrans qui dépendent du compte choisi
   document.getElementById('m-compte-wrap').hidden=!avecCompte;
   const t=document.getElementById('m-titre');t.hidden=avecCompte;t.textContent=TITRES_MOBILE[state.view]||'';
   const c=state.acc?qy('SELECT nom FROM compte WHERE id=?',[state.acc])[0]:null;
@@ -518,6 +518,8 @@ function renderPlus(){
     ['Organiser',[
       it('Catégories',nb('SELECT COUNT(*) FROM categorie','catégorie'),"setView('categories')",'M3 7l9-4 9 4v10l-9 4-9-4zM3 7l9 4 9-4M12 11v10'),
       it('Tiers',nb('SELECT COUNT(*) FROM tiers','destinataire'),"setView('tiers')",'M9 11a3 3 0 100-6 3 3 0 000 6zM3 20a6 6 0 0112 0M16 6a3 3 0 010 6')]],
+    ['Suivre',[
+      it('Évolution du solde','Courbe et barres, ce compte ou patrimoine',"setView('evolution')",'M3 17l6-6 4 4 8-8M15 7h6v6')]],
     // charger une sauvegarde : l'icône à côté de « Sauvegarder », en haut de l'écran
     ['Revenir en arrière',[
       e?it('Annuler la dernière modification',esc('n°'+e.jid+' '+e.label),'annulerDerniere()','M9 14L4 9l5-5M4 9h10a6 6 0 010 12h-3',true):'',
@@ -549,7 +551,8 @@ function sectionsGuide(mob){
       'Touche une catégorie pour descendre dans ses sous-catégories, puis jusqu’aux opérations.',
       'Les barres montrent les mois voisins : touche une barre pour voir ce mois-là.',
       'Partie dans le passé ? <b>Ce mois-ci</b> (ou <b>Cette année</b>) ramène à la période en cours ; il n’apparaît que si tu t’en es éloigné.',
-      '« Évolution » : le solde au fil du temps. Glisse le doigt sur la courbe pour lire le solde d’une fin de mois, sa variation, les revenus et les dépenses du mois.']:[
+      '<b>Net</b> : ce que tu as reçu moins ce que tu as dépensé, et catégorie par catégorie, le reçu et le dépensé (les deux s’il y a les deux). « Inclure les virements » compte aussi l’argent passé d’un compte à l’autre.',
+      'Plus › <b>Évolution du solde</b> : le solde au fil du temps. Glisse le doigt sur la courbe pour lire le solde d’une fin de mois, sa variation, les revenus et les dépenses du mois.']:[
       'Dépenses et revenus par catégorie sur la période choisie : clique une catégorie pour descendre dans ses sous-catégories.',
       '« Graphiques » : le solde au fil du temps.']],
     ['Échéances','M4 6h16v14H4zM4 10h16M9 3v4M15 3v4',[
@@ -849,29 +852,30 @@ function lignesAnalyse(acc,cle,limite){
   const b=bornesPeriodeAna(cle,limite),p={$acc:acc,$f:b.f,$t:b.t};
   return lignesOps(" WHERE o.compte_id=$acc AND o.supprime=0 AND o.statut<>'annule' AND o.previsionnel=0 AND o.date_operation>=$f AND o.date_operation<=$t",p);
 }
-/* lignes retenues pour un sens (dépenses en positif), avec ou sans virements, sous une catégorie */
+/* lignes retenues pour un sens ('debit', 'credit', ou 'net' : les deux), avec ou sans virements, sous une catégorie */
 function lignesSens(lignes,sens,vir,chemin){
   return lignes.filter(l=>{
     if(l.vir&&!vir)return false;
-    if(sens==='debit'?l.m>=0:l.m<=0)return false;
+    if(sens==='debit'?l.m>=0:sens==='credit'?l.m<=0:!l.m)return false;
     const p=catParts(l.vir?'Virements : '+(l.ti||'Virement'):l.cat);
     // dernier niveau « Sans sous-catégorie » : les opérations rangées directement dans la catégorie du dessus
     if(chemin[chemin.length-1]===SANS_SOUS){const base=chemin.slice(0,-1);return p.length===base.length&&base.every((c,i)=>p[i]===c);}
     return chemin.every((c,i)=>p[i]===c);
   });
 }
-/* regroupement au niveau suivant : [{nom, total (centimes, positif), n, feuille}] du plus gros au plus petit */
+/* regroupement au niveau suivant : [{nom, total (centimes, positif), rev, dep, n, feuille}] du plus gros au plus petit.
+   Sens 'net' : total = reçu − dépensé (signé), rangé par ce qui a bougé (reçu + dépensé), pas par la différence */
 const SANS_SOUS='Sans sous-catégorie';
 function regrouperAnalyse(lignes,sens,vir,chemin){
   const g=new Map();
   lignesSens(lignes,sens,vir,chemin).forEach(l=>{
     const p=catParts(l.vir?'Virements : '+(l.ti||'Virement'):l.cat),nom=p[chemin.length]||(chemin.length?SANS_SOUS:'Divers');
-    const e=g.get(nom)||{nom,total:0,n:0,feuille:p.length<=chemin.length+1};
-    e.total+=Math.abs(l.m);e.n++;if(p.length>chemin.length+1)e.feuille=false;g.set(nom,e);
+    const e=g.get(nom)||{nom,total:0,rev:0,dep:0,n:0,feuille:p.length<=chemin.length+1};
+    if(l.m>0)e.rev+=l.m;else e.dep-=l.m;e.total=sens==='net'?e.rev-e.dep:e.rev+e.dep;e.n++;if(p.length>chemin.length+1)e.feuille=false;g.set(nom,e);
   });
-  return [...g.values()].sort((a,b)=>b.total-a.total||a.nom.localeCompare(b.nom,'fr'));
+  return [...g.values()].sort((a,b)=>(b.rev+b.dep)-(a.rev+a.dep)||a.nom.localeCompare(b.nom,'fr'));
 }
-function totalAnalyse(lignes,sens,vir,chemin){return lignesSens(lignes,sens,vir,chemin).reduce((t,l)=>t+Math.abs(l.m),0);}
+function totalAnalyse(lignes,sens,vir,chemin){return lignesSens(lignes,sens,vir,chemin).reduce((t,l)=>t+(sens==='net'?l.m:Math.abs(l.m)),0);}
 /* écart avec la période de comparaison : texte « +8 % » / « −12 % » / « = », null sans base */
 function ecartPct(a,b){if(!b)return null;const p=Math.round((a-b)/b*100);return p>0?'+'+p+' %':p<0?'−'+(-p)+' %':'=';}
 /* barres du détail d'une catégorie : dernière période affichée (fin) quand on choisit la période sel.
@@ -993,7 +997,7 @@ function evoSurvol(ev){
 function evoSortie(){document.querySelectorAll('.ev-zone').forEach(z=>{
   z.querySelectorAll('.ev-cross,.ev-point').forEach(e=>e.style.display='none');const b=z.querySelector('.ev-bulle');if(b)b.hidden=true;});}
 document.addEventListener('pointerdown',e=>{if(!(e.target.closest&&e.target.closest('.ev-zone')))evoSortie();},true);
-function anaEvo(cle,val){MA.evo[cle]=val;renderAnalyseMobile();}
+function anaEvo(cle,val){MA.evo[cle]=val;renderEvolutionMobile();}
 // plein écran à l'horizontale : la courbe détaillée de l'ancien écran Graphiques, sur la même période ; on revient ici en sortant
 function evoPleinEcran(){
   const e=MA.evo,auj=new Date(),ids=comptesEvolution(state.acc,e.portee),debut=debutEvolution(ids,e.duree,auj);
@@ -1004,15 +1008,15 @@ function evoPleinEcran(){
   else{document.getElementById('gr-from').value='01/'+debut.slice(5)+'/'+debut.slice(2,4);document.getElementById('gr-to').value='';setPeriode('gr','perso');}
   grPleinEcran(true);
 }
-function renderEvolutionMobile(acc,auj){
+function renderEvolutionMobile(){
+  const acc=state.acc,auj=new Date();if(!acc)return;
   const e=MA.evo,ids=comptesEvolution(acc,e.portee);
   const debut=debutEvolution(ids,e.duree,auj),pts=serieEvolution(ids,debut,auj);
   // prévu : avec les prévisionnelles jusqu'à l'horizon choisi dans Opérations (comme la tuile « Solde prévisionnel »)
   const prv=ids.reduce((t,a)=>t+soldesCompte(a).prv,0),actuel=pts[pts.length-1].v,prevu=actuel+prv;
   const ecart=actuel-pts[0].v,txtDuree={annee:'depuis le 1er janvier',tout:'depuis le début'}[e.duree]||'en '+e.duree+' mois';
   const nomCompte=e.portee==='tout'?'Patrimoine (tous les comptes)':'Solde de « '+(scal('SELECT nom FROM compte WHERE id=?',[acc])||'')+' »';
-  let h='<div class="m-ana-seg" role="tablist" aria-label="Analyse">'+[['debit','Dépenses'],['credit','Revenus'],['evolution','Évolution']].map(([k,t])=>
-    '<button role="tab" aria-selected="'+(k==='evolution')+'"'+(k==='evolution'?' class="on"':'')+' onclick="anaMobileSens(\''+k+'\')">'+t+'</button>').join('')+'</div>';
+  let h='<h2 class="ev-titre">Évolution du solde</h2>';
   h+='<div class="ev-outils"><div class="ev-portee" role="tablist" aria-label="Comptes">'+[['compte','Ce compte'],['tout','Patrimoine']].map(([k,t])=>
       '<button role="tab" aria-selected="'+(e.portee===k)+'" onclick="anaEvo(\'portee\',\''+k+'\')">'+t+'</button>').join('')+'</div>'+
     '<select aria-label="Période" onchange="anaEvo(\'duree\',this.value)">'+EVO_DUREES.map(([k,t])=>'<option value="'+k+'"'+(k===e.duree?' selected':'')+'>'+t+'</option>').join('')+'</select></div>';
@@ -1062,18 +1066,35 @@ function renderEvolutionMobile(acc,auj){
     h+='<div class="ev-legende"><span class="rev"><i></i>Revenus</span><span class="dep"><i></i>Dépenses</span><span>hors virements</span></div>';
   }
   h+='<button class="ev-plein" onclick="evoPleinEcran()">Plein écran (paysage)</button>';
-  document.getElementById('m-analyse').innerHTML=h;
+  document.getElementById('m-evolution').innerHTML=h;
+}
+/* « Net » : ce qui est entré moins ce qui est sorti. Une ligne par catégorie : reçu (vert) et dépensé (encre), les deux
+   quand il y a les deux, avec alors leur différence sous le nom. */
+function ligneNet(g){
+  const deux=g.rev&&g.dep;
+  return '<button class="ma-ligne" onclick="anaMobileDescendre('+esc(JSON.stringify(g.nom))+')"><span class="ma-nom">'+esc(g.nom)+
+    '<small>'+(deux?'net <span class="num">'+moinsLong(sgn(g.total))+'</span>':(g.rev?'reçu':'dépensé')+' · '+g.n+' opération'+(g.n>1?'s':''))+'</small></span>'+
+    '<span class="ma-deux">'+(g.rev?'<span class="num credit">'+sgn(g.rev)+'</span>':'')+(g.dep?'<span class="num">'+moinsLong(eur(-g.dep))+'</span>':'')+'</span>'+
+    icoPlus('M9 6l6 6-6 6')+'</button>';
+}
+const moinsLong=t=>t.replace('-','−'); // « − » de la même largeur que « + »
+// reçu et dépensé, l'un sous l'autre, à la même échelle
+function barresNet(rev,dep){
+  const max=Math.max(rev,dep,1),l=(nom,cl,v)=>'<div><span>'+nom+'</span><span class="mr-fond"><i class="'+cl+'" style="width:'+(v/max*100).toFixed(1)+'%"></i></span><b class="num">'+eur(v)+'</b></div>';
+  return '<div class="ma-rd">'+l('Reçu','rev',rev)+l('Dépensé','dep',dep)+'</div>';
 }
 function renderAnalyseMobile(){
   const acc=state.acc,auj=new Date();if(!acc)return;let decalageBarres=0;
-  if(MA.sens==='evolution'){renderEvolutionMobile(acc,auj);return;}
   if(!MA.debut)MA.debut=clefMois(auj);
   const comp=MA.comp||periodeDecalee(MA.debut,-1),lim=limiteAnneeEnCours(MA.debut,auj);
   const L=lignesAnalyse(acc,MA.debut,lim),LC=lignesAnalyse(acc,comp,lim);
   const tot=totalAnalyse(L,MA.sens,MA.vir,MA.chemin),totC=totalAnalyse(LC,MA.sens,MA.vir,MA.chemin);
   const groupes=regrouperAnalyse(L,MA.sens,MA.vir,MA.chemin),grC=new Map(regrouperAnalyse(LC,MA.sens,MA.vir,MA.chemin).map(g=>[g.nom,g.total]));
-  const motSens=MA.sens==='debit'?'Dépenses':'Revenus',nomP=libellePeriodeAna(MA.debut,lim),nomC=libellePeriodeAna(comp,lim);
+  const net=MA.sens==='net',rev=net?totalAnalyse(L,'credit',MA.vir,MA.chemin):0,dep=net?totalAnalyse(L,'debit',MA.vir,MA.chemin):0;
+  const motSens=net?'Net':MA.sens==='debit'?'Dépenses':'Revenus',nomP=libellePeriodeAna(MA.debut,lim),nomC=libellePeriodeAna(comp,lim);
   const ec=ecartPct(tot,totC),classeEc=ec&&ec!=='='?((ec[0]==='+')===(MA.sens==='debit')?'hausse':'baisse'):'';
+  // net : un pourcentage n'a pas de sens entre un plus et un moins, l'écart se dit en euros ; plus haut = mieux (vert)
+  const ecNet=tot-totC,classeNet=ecNet>0?'baisse':ecNet<0?'hausse':'',signeNet=tot>0?' credit':tot<0?' debit':'';
   const fl=d=>icoPlus(d);
   const optsComp=periodesDuCompte(acc,MA.unite,auj).filter(k=>k!==MA.debut);
   if(optsComp.indexOf(comp)<0)optsComp.push(comp);
@@ -1091,8 +1112,14 @@ function renderAnalyseMobile(){
         '<option value="mois"'+(MA.unite==='mois'?' selected':'')+'>Un mois</option><option value="annee"'+(MA.unite==='annee'?' selected':'')+'>Une année</option></select></div>'+
       '<button onclick="anaMobileDecaler(1)" aria-label="Période suivante">'+fl('M9 6l6 6-6 6')+'</button></div>';
     if(MA.debut!==periodeEnCours(MA.unite,auj))h+=boutonMaintenant(MA.unite,'anaMobileMaintenant()');
-    h+='<div class="m-ana-seg" role="tablist" aria-label="Analyse">'+[['debit','Dépenses'],['credit','Revenus'],['evolution','Évolution']].map(([k,t])=>
+    h+='<div class="m-ana-seg" role="tablist" aria-label="Analyse">'+[['debit','Dépenses'],['credit','Revenus'],['net','Net']].map(([k,t])=>
       '<button role="tab" aria-selected="'+(k===MA.sens)+'"'+(k===MA.sens?' class="on"':'')+' onclick="anaMobileSens(\''+k+'\')">'+t+'</button>').join('')+'</div>';
+    const puceVir='<div class="ma-puces"><button aria-pressed="'+MA.vir+'" onclick="MA.vir=!MA.vir;renderAnalyseMobile()">Inclure les virements</button></div>';
+    if(net){
+      h+='<div class="ma-net"><b class="num'+signeNet+'">'+moinsLong(sgn(tot))+'</b><small>'+(tot>0?'reçu de plus que dépensé':tot<0?'dépensé de plus que reçu':'autant reçu que dépensé')+'</small></div>'+barresNet(rev,dep);
+      h+='<div class="ma-compare"><span class="ma-ecart num '+classeNet+'">'+(ecNet?moinsLong(sgn(ecNet)):'=')+'</span><span>par rapport à</span>'+selComp+'</div>'+puceVir;
+      h+='<div class="ma-liste">'+(groupes.length?groupes.map(ligneNet).join(''):'<div class="m-vide">Aucune opération en '+nomP.toLowerCase()+'.</div>')+'</div>';
+    }else{
     // anneau : 5 plus grosses catégories + « Autres »
     const top=groupes.slice(0,5),autres=groupes.slice(5).reduce((t,g)=>t+g.total,0);
     const parts=top.map((g,i)=>({nom:g.nom,v:g.total,col:PAL[i%PAL.length]})).concat(autres?[{nom:'Autres',v:autres,col:'var(--ink-3)'}]:[]);
@@ -1102,37 +1129,42 @@ function renderAnalyseMobile(){
       '<circle cx="21" cy="21" r="15.9" fill="none" stroke="var(--line)" stroke-width="5"/>'+arcs+'</svg>'+
       '<div class="ma-centre"><b>'+eurSerre(tot)+'</b><small>'+motSens.toLowerCase()+'</small></div></div>';
     h+='<div class="ma-compare">'+(ec?'<span class="ma-ecart '+classeEc+'">'+ec+'</span>':'')+'<span>par rapport à</span>'+selComp+'</div>';
-    h+='<div class="ma-puces"><button aria-pressed="'+MA.vir+'" onclick="MA.vir=!MA.vir;renderAnalyseMobile()">Inclure les virements</button></div>';
+    h+=puceVir;
     h+='<div class="ma-liste">'+(groupes.length?groupes.map((g,i)=>'<button class="ma-ligne" onclick="anaMobileDescendre('+esc(JSON.stringify(g.nom))+')">'+
         '<i style="background:'+(i<5?PAL[i%PAL.length]:'var(--ink-3)')+'"></i><span class="ma-nom">'+esc(g.nom)+
         '<small>'+Math.round(tot?g.total/tot*100:0)+' % · '+ecartLigne(g.total,grC.get(g.nom)||0)+'</small></span>'+
         '<span class="num">'+eur(g.total).replace('-','')+'</span>'+fl('M9 6l6 6-6 6')+'</button>').join('')
       :'<div class="m-vide">Aucune '+(MA.sens==='debit'?'dépense':'rentrée')+' en '+nomP.toLowerCase()+'.</div>')+'</div>';
+    }
   }else{
     const nom=MA.chemin[MA.chemin.length-1];
     h+='<div class="ma-tete"><button onclick="anaMobileRemonter()" aria-label="Retour">'+fl('M15 6l-6 6 6 6')+'</button>'+
       '<div><small>'+esc([motSens].concat(MA.chemin.slice(0,-1)).join(' › '))+' › '+nomP+'</small><h2>'+esc(nom)+'</h2></div></div>';
-    h+='<div class="ma-total"><b class="num">'+eur(tot).replace('-','')+'</b><span class="ma-ecart '+classeEc+'">'+ecartLigne(tot,totC)+'</span></div>';
+    h+='<div class="ma-total"><b class="num'+signeNet+'">'+(net?moinsLong(sgn(tot)):eur(tot))+'</b><span class="ma-ecart '+(net?classeNet:classeEc)+'">'+ecartLigne(tot,totC)+'</span></div>';
+    if(net&&rev&&dep)h+=barresNet(rev,dep);
     // 6 mois (ou années) de cette catégorie ; la fenêtre ne bouge que si la barre choisie passe dans la moitié gauche
     // 7 barres : la barre choisie au milieu (sauf vers la période en cours, qu'on ne dépasse pas)
     const finAvant=MA.fin;
     MA.fin=fenetreBarres(MA.fin,MA.debut,NB_BARRES,MA.unite==='annee'?String(auj.getFullYear()):clefMois(auj));
     decalageBarres=finAvant&&finAvant.length===MA.fin.length?rangPeriode(MA.fin)-rangPeriode(finAvant):0;
     const ps=[];for(let i=NB_BARRES-1;i>=0;i--)ps.push(periodeDecalee(MA.fin,-i));
-    const vals=ps.map(k=>totalAnalyse(lignesAnalyse(acc,k,lim),MA.sens,MA.vir,MA.chemin)),max=Math.max(1,...vals);
+    // net : deux barres par période, reçu et dépensé
+    const parSens=net?['credit','debit']:[MA.sens];
+    const vals=ps.map(k=>{const l=lignesAnalyse(acc,k,lim);return parSens.map(s=>totalAnalyse(l,s,MA.vir,MA.chemin));}),max=Math.max(1,...vals.flat());
+    const barre=v=>'<span style="height:'+hauteurBarre(v,max,66)+'px"></span>';
     // toucher une barre : le détail de ce mois (ou de cette année), dans la même catégorie
-    h+='<div class="ma-barres" style="grid-template-columns:repeat('+NB_BARRES+',minmax(0,1fr))">'+
-      ps.map((k,i)=>'<button'+(k===MA.debut?' class="actuel" aria-current="true"':'')+' onclick="anaMobileAller(\''+k+'\')" aria-label="'+esc(libellePeriodeAna(k)+' : '+eur(vals[i]).replace('-',''))+'">'+
-        '<span style="height:'+hauteurBarre(vals[i],max,66)+'px"></span><small>'+(k.length===4?k:MOIS_COURT[+k.slice(5)-1])+'</small></button>').join('')+'</div>';
+    h+='<div class="ma-barres'+(net?' ma-barres-net':'')+'" style="grid-template-columns:repeat('+NB_BARRES+',minmax(0,1fr))">'+
+      ps.map((k,i)=>'<button'+(k===MA.debut?' class="actuel" aria-current="true"':'')+' onclick="anaMobileAller(\''+k+'\')" aria-label="'+esc(libellePeriodeAna(k)+' : '+(net?'reçu '+eur(vals[i][0])+', dépensé '+eur(vals[i][1]):eur(vals[i][0])))+'">'+
+        (net?'<div class="mb-deux">'+vals[i].map(barre).join('')+'</div>':barre(vals[i][0]))+'<small>'+(k.length===4?k:MOIS_COURT[+k.slice(5)-1])+'</small></button>').join('')+'</div>';
     if(MA.debut!==periodeEnCours(MA.unite,auj))h+=boutonMaintenant(MA.unite,'anaMobileMaintenant()');
     // des sous-catégories (dont « Sans sous-catégorie ») : on y descend ; sinon, les opérations de la période
     if(groupes.some(g=>!(g.nom===SANS_SOUS&&g.feuille))||groupes.length>1)
-      h+='<h3 class="ma-h">Sous-catégories</h3><div class="ma-liste">'+groupes.map(g=>'<button class="ma-ligne" onclick="anaMobileDescendre('+esc(JSON.stringify(g.nom))+')">'+
+      h+='<h3 class="ma-h">Sous-catégories</h3><div class="ma-liste">'+groupes.map(net?ligneNet:g=>'<button class="ma-ligne" onclick="anaMobileDescendre('+esc(JSON.stringify(g.nom))+')">'+
         '<span class="ma-nom">'+esc(g.nom)+'<small>'+Math.round(tot?g.total/tot*100:0)+' %</small></span><span class="num">'+eur(g.total).replace('-','')+'</span>'+fl('M9 6l6 6-6 6')+'</button>').join('')+'</div>';
     else{
       const ops=lignesSens(L,MA.sens,MA.vir,MA.chemin).sort((a,b)=>b.d.localeCompare(a.d));
       h+='<h3 class="ma-h">Opérations ('+ops.length+')</h3><div class="ma-liste">'+ops.map(o=>'<button class="ma-ligne" onclick="ouvrirFiche('+o.id+')">'+
-        '<span class="ma-nom">'+esc(o.ti||'(sans destinataire)')+'<small>'+libJour(o.d,auj)+'</small></span><span class="num">'+eur(Math.abs(o.m))+'</span></button>').join('')+'</div>';
+        '<span class="ma-nom">'+esc(o.ti||'(sans destinataire)')+'<small>'+libJour(o.d,auj)+'</small></span>'+(net?'<span class="num'+(o.m>0?' credit':'')+'">'+moinsLong(sgn(o.m)):'<span class="num">'+eur(Math.abs(o.m)))+'</span></button>').join('')+'</div>';
     }
   }
   document.getElementById('m-analyse').innerHTML=h;
@@ -1141,6 +1173,8 @@ function renderAnalyseMobile(){
   // (le trou de l'anneau : environ 60 % de la largeur du dessin, pas de toute la ligne)
   const c=document.querySelector('#m-analyse .ma-centre b'),sv=document.querySelector('#m-analyse .ma-anneau svg');
   if(c&&sv){const max=sv.getBoundingClientRect().width*0.6;ajusterTaille(c,()=>c.scrollWidth>max);}
+  const n=document.querySelector('#m-analyse .ma-net b');
+  if(n)ajusterTaille(n,()=>n.scrollWidth>n.parentNode.clientWidth);
   // comparaisons : toujours sur une ligne (à droite du montant) ; trop longues, la police rapetisse
   document.querySelectorAll('#m-analyse .ma-ligne small').forEach(e=>ajusterTaille(e,()=>e.scrollWidth>e.clientWidth,10));
   const t=document.querySelector('#m-analyse .ma-total');
@@ -1222,6 +1256,7 @@ async function boot(){
   setTimeout(()=>{try{let nav=null;try{nav=localStorage.getItem('mc.nav');}catch(e){}nav=nav||getMeta('nav');if(nav){const s=JSON.parse(nav);
     if(s.view==='releve'&&!(REL&&REL.res))s.view='registre';
     if(s.view==='plus'&&!document.body.classList.contains('mobile'))s.view='registre'; // « Plus » n'existe que sur téléphone
+    if(s.view==='evolution'&&!document.body.classList.contains('mobile'))s.view='graphiques'; // l'évolution du PC
     _navSuppress=true;restoreNav(s);_navSuppress=false;}}catch(e){}syncHist();installerGardeRetour();},0);
   try{const _n=genererRecurrences();if(_n){touch('Échéances récurrentes',_n+' opération(s) générée(s)');}}catch(e){console.error('récurrences',e);}
   unbusy();refreshDirty();undoReset();majBoutonPleinEcran();render();
@@ -1311,7 +1346,9 @@ function restoreNav(s){
   if(s.fStatuts)statutsChips().forEach(c=>c.classList.toggle('on',s.fStatuts.indexOf(c.dataset.s)>=0));
   const cv=document.getElementById('cat-vides');if(cv)cv.checked=!!s.catVides;
   syncClear&&syncClear();
-  _navSuppress=true;setView(s.view||'registre',true);_navSuppress=false;
+  // sur téléphone, « Graphiques » n'existe qu'en plein écran, ouvert depuis Évolution : on y revient
+  const v=s.view==='graphiques'&&document.body.classList.contains('mobile')?'evolution':s.view||'registre';
+  _navSuppress=true;setView(v,true);_navSuppress=false;
 }
 function navBack(){history.back();}
 function navFwd(){history.forward();}
@@ -1319,6 +1356,7 @@ function render(){
   if(!document.body.classList.contains('mobile'))sidebar(); // cachée sur téléphone : inutile de la redessiner
   if(state.view==='registre')renderRegistre();
   else if(state.view==='analyse')renderAnalyse();
+  else if(state.view==='evolution')renderEvolutionMobile();
   else if(state.view==='graphiques')renderGraphiques();
   else if(state.view==='tiers')renderTiers();
   else if(state.view==='categories')renderCategories();
@@ -2647,7 +2685,7 @@ async function grPleinEcran(on,auto){
     if(grFsNatif&&pleinEcranActif())try{await (d.exitFullscreen||d.webkitExitFullscreen).call(d);}catch(e){}
     grFsNatif=false;
   }
-  if(!on&&state.grDepuisEvo){state.grDepuisEvo=false;setView('analyse');return;}
+  if(!on&&state.grDepuisEvo){state.grDepuisEvo=false;setView('evolution');return;}
   if(state.view==='graphiques')renderGraphiques();
 }
 function grFsVue(barres){const s=grShow();s.fsBarres=barres?1:0;try{setMeta('grShow3',JSON.stringify(s));}catch(e){}
